@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.api.errors import not_found, validation_error
+from app.api.errors import ApiError, not_found, validation_error
 from app.api.schemas import Case, CaseCreate, CaseSummary, ItemStatus, Progress, Unit, UnitItem
 from app.models import Case as CaseRow
 from app.models import CaseReopen, local_now, to_iso
@@ -248,4 +248,64 @@ def reopen_case(
         raise
     if events is not None:
         events.publish(CASE_UPDATED, {"case_id": case_id})
+    return get_case(db, case_id, category_lookup)
+
+
+def _unconfirmed(db: Session, case: CaseRow, category: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """건 완료를 막는 칸 목록 (`detail.unconfirmed`).
+
+    TODO(확인 필요): "미확정" 범위 — 계약에 없어 임시로: 필수 칸에 사진 없음(`no_photo`), 판독이 안 끝남
+    (queued · reading · failed → `not_read`), 확정 안 된 값(auto · needs_check → `unconfirmed_values`).
+    판독 없는 사진(reader: none)은 값이 없으므로 올라오면 통과.
+    """
+    latest: dict[tuple[int, str], PhotoRow] = {}
+    for photo in db.scalars(
+        select(PhotoRow).where(PhotoRow.case_id == case.id, PhotoRow.status != "deleted").order_by(PhotoRow.id)
+    ):
+        latest[(photo.unit_index, photo.item_key)] = photo  # 칸마다 마지막 사진
+    found: list[dict[str, Any]] = []
+    for index in range(1, case.unit_count + 1):
+        for item in (category or {}).get("items") or []:
+            photo = latest.get((index, item["key"]))
+            entry = {"unit_index": index, "item_key": item["key"], "photo_id": None, "reason": "", "keys": []}
+            if photo is None:
+                if item.get("required", False):
+                    found.append({**entry, "reason": "no_photo"})
+                continue
+            entry["photo_id"] = format_photo_id(photo.id)
+            if photo.status != "done":
+                found.append({**entry, "reason": "not_read"})
+                continue
+            keys = [str(v.get("key")) for v in photo.values or [] if v.get("status") not in ("confirmed", "edited")]
+            if keys:
+                found.append({**entry, "reason": "unconfirmed_values", "keys": keys})
+    return found
+
+
+def complete_case(db: Session, case_id: str, category_lookup: CategoryLookup, *, actor: str) -> Case:
+    """건 완료: open만 completed로. 미확정 칸이 있으면 409 + `detail.unconfirmed`."""
+    pk = parse_case_id(case_id)
+    now = local_now()
+    try:
+        # 조건부 UPDATE를 먼저 해 쓰기 잠금을 잡는다 — 확인하는 사이 사진 업로드 · 값 수정이 끼어들지 못하게
+        completed = db.execute(
+            update(CaseRow).where(CaseRow.id == pk, CaseRow.status == "open").values(status="completed", updated_at=now)
+        )
+        row = db.get(CaseRow, pk, populate_existing=True)
+        if row is None:
+            raise not_found("접수 건을 찾을 수 없습니다.")
+        if completed.rowcount != 1:
+            raise ApiError(409, "CASE_COMPLETED", "이미 완료된 건입니다.")
+        unconfirmed = _unconfirmed(db, row, category_lookup(row.category))
+        if unconfirmed:
+            # TODO(확인 필요): 계약 오류 코드 enum에 맞는 코드가 없어 VALIDATION (ktl-hub 계약변경 후보)
+            raise ApiError(
+                409, "VALIDATION", f"확정하지 않은 칸이 {len(unconfirmed)}개 있어 완료할 수 없습니다.",
+                {"unconfirmed": unconfirmed},
+            )
+        audit.record(db, "case.complete", case_id, actor=actor, case_pk=pk)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
     return get_case(db, case_id, category_lookup)

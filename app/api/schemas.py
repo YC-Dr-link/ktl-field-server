@@ -126,6 +126,10 @@ class PhotoList(BaseModel):
     items: list[Photo]
 
 
+class PhotoDelete(BaseModel):
+    reason: str = Field(examples=["흐림"])
+
+
 class ValueChange(BaseModel):
     key: str
     value: str

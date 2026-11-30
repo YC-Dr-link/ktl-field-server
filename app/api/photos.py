@@ -1,14 +1,14 @@
 """사진 업로드·조회·수정 라우터 (§2.3)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_actor, get_category_lookup, get_event_broker, get_settings
-from app.api.schemas import Photo, PhotoList, ValuesPatch
+from app.api.schemas import Photo, PhotoDelete, PhotoList, ValuesPatch
 from app.models import ServerSettings, get_db
-from app.services import photo_query
+from app.services import photo_actions, photo_query
 from app.services import photos as photo_service
 from app.services import values as value_service
 from app.services.cases import CategoryLookup
@@ -61,6 +61,45 @@ def list_photos(case_id: str, db: Session = Depends(get_db)) -> PhotoList:
 )
 def get_photo(photo_id: str, db: Session = Depends(get_db)) -> Photo:
     return photo_query.get_photo(db, photo_id)
+
+
+@router.delete(
+    "/photos/{photo_id}",
+    status_code=204,
+    response_class=Response,
+    summary="다시 찍기 (소프트 삭제)",
+    responses={204: {"description": "삭제됨"}, 404: {"description": "없는 사진"}, 409: {"description": "완료된 건"}},
+)
+def delete_photo(
+    photo_id: str,
+    body: PhotoDelete,
+    db: Session = Depends(get_db),
+    actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
+) -> Response:
+    photo_actions.delete_photo(db, photo_id, body.reason, actor=actor, events=events)
+    return Response(status_code=204)
+
+
+@router.post(
+    "/photos/{photo_id}/retry",
+    response_model=Photo,
+    status_code=202,
+    summary="실패한 판독 다시",
+    responses={202: {"description": "다시 queued"}, 400: {"description": "실패한 사진이 아님"}, 409: {"description": "완료된 건"}},
+)
+def retry_photo(
+    request: Request,
+    photo_id: str,
+    db: Session = Depends(get_db),
+    settings: ServerSettings = Depends(get_settings),
+    lookup: CategoryLookup = Depends(get_category_lookup),
+    actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
+) -> Photo:
+    return photo_actions.retry_photo(
+        db, settings.storage_dir, photo_id, lookup, actor=actor, read_queue=request.app.state.read_queue, events=events
+    )
 
 
 @router.get(
