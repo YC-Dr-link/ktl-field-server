@@ -34,11 +34,26 @@ class CategoryList(BaseModel):
     items: list[Category]
 
 
+class UnitInfo(BaseModel):
+    """기기마다 선택 칸 (#44, ktl-hub#22 C8). 개별접수번호 = 접수번호-세부."""
+
+    sub_no: str | None = Field(default=None, pattern=r"^\d{1,2}$", examples=["1"], description="세부 접수번호 1~2자리")
+    place: str | None = Field(default=None, max_length=50, examples=["본관 옥상"], description="설치장소")
+
+
+class UnitInfoUpdate(UnitInfo):
+    """보낸 칸만 바꾼다(null이면 지움). 이미 있던 값을 바꾸거나 지우면 reason 필수."""
+
+    reason: str | None = Field(default=None, max_length=200)
+
+
 class CaseCreate(BaseModel):
-    receipt_no: str = Field(pattern=r"^\d{2}-\d{6}-\d{2}$", examples=["26-000123-01"])
+    # 세부까지 붙여 넣으면(`26-000123-01-1`) 접수번호와 1번 기기 세부로 나눠 저장한다 (#44)
+    receipt_no: str = Field(pattern=r"^\d{2}-\d{6}-\d{2}(-\d{1,2})?$", examples=["26-000123-01"])
     category: str = Field(examples=["sampling"])
     unit_count: int = Field(ge=1, le=50, examples=[2])
     options: dict[str, str] = Field(default_factory=dict, examples=[{"flowmeter_type": "defender"}])
+    units: list[UnitInfo] = Field(default_factory=list, max_length=50, description="기기 1번부터 세부 · 장소 (선택)")
 
 
 class Progress(BaseModel):
@@ -67,6 +82,8 @@ class UnitItem(BaseModel):
 
 class Unit(BaseModel):
     index: int
+    sub_no: str | None = None
+    place: str | None = None
     items: list[UnitItem]
 
 

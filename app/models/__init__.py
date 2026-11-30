@@ -94,6 +94,8 @@ class Case(Base):
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     unit_count: Mapped[int] = mapped_column(Integer, nullable=False)
     options: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
+    # 기기 번호(문자열) → {"sub_no": 세부 접수번호, "place": 설치장소} (#44). 넣지 않은 기기는 없음
+    units_info: Mapped[dict[str, dict[str, str]] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open", index=True)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=local_now)

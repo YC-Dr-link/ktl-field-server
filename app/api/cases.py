@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_actor, get_category_lookup, get_event_broker, is_phone_app
-from app.api.schemas import Case, CaseCreate, CaseList
+from app.api.schemas import Case, CaseCreate, CaseList, UnitInfoUpdate
 from app.models import get_db
 from app.services import cases as case_service
 from app.services.cases import CategoryLookup
@@ -39,6 +39,26 @@ def create_case(
     events: EventBroker = Depends(get_event_broker),
 ) -> Case:
     case = case_service.create_case(db, body, lookup(body.category), actor, phone_only=phone_only)
+    events.publish(CASE_UPDATED, {"case_id": case.id})
+    return case
+
+
+@router.patch(
+    "/cases/{case_id}/units/{index}",
+    response_model=Case,
+    summary="기기 세부 접수번호 · 설치장소 넣기 · 고치기 (ktl-hub#22 C8)",
+    responses={409: {"description": "완료된 건"}},
+)
+def update_unit_info(
+    case_id: str,
+    body: UnitInfoUpdate,
+    index: int = Path(ge=1, le=50, description="기기 번호 (1부터)"),
+    db: Session = Depends(get_db),
+    lookup: CategoryLookup = Depends(get_category_lookup),
+    actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
+) -> Case:
+    case = case_service.update_unit_info(db, case_id, index, body, lookup, actor=actor)
     events.publish(CASE_UPDATED, {"case_id": case.id})
     return case
 

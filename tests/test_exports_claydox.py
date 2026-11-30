@@ -104,13 +104,13 @@ def test_api_header_options_bom_and_file_name(env, tmp_path: Path) -> None:
     assert body["file_name"] == "26-000123-01_시료채취.csv"
     raw = _download(admin, body["id"])
     assert raw[:3] == b"\xef\xbb\xbf"  # Excel이 한글을 바로 읽게
-    assert raw.decode("utf-8-sig").startswith("사진파일명(첫번째),형식승인번호,정밀오차 1(L/min)\r\n")
+    assert raw.decode("utf-8-sig").startswith("개별접수번호,사진파일명(첫번째),형식승인번호,정밀오차 1(L/min)\r\n")
     assert _export(admin, case_id).json()["file_name"] == "26-000123-01_시료채취_2.csv"  # 덮어쓰지 않음
 
     none = _export(admin, case_id, header="none").json()
-    assert _download(admin, none["id"]).decode("cp949").split("\r\n")[0] == f"{cert['stored_name']},가짜-0001,"
+    assert _download(admin, none["id"]).decode("cp949").split("\r\n")[0] == f"26-000123-01,{cert['stored_name']},가짜-0001,"
     keys = _export(admin, case_id, header="keys", values="both").json()
-    assert keys["preview"]["columns"] == ["photo_first", "cert.approval_no", "prec_1.flow",
+    assert keys["preview"]["columns"] == ["receipt_no_full", "photo_first", "cert.approval_no", "prec_1.flow",
                                           "cert.approval_no:raw", "prec_1.flow:raw"]
     res = admin.post(f"{ADMIN}/cases/{case_id}/exports", json={"kind": "photo_values", "format": "csv", "values": "x"})
     assert res.status_code == 400

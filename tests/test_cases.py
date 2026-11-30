@@ -120,7 +120,7 @@ def test_admin_shares_cases_and_can_create_file_category(clients: tuple[TestClie
     gas = admin.post("/api/admin/v1/cases", json={"receipt_no": "26-000123-02", "category": "gas", "unit_count": 1})
     assert gas.status_code == 201
     assert gas.json()["created_by"] == "admin"
-    assert gas.json()["units"] == [{"index": 1, "items": []}]
+    assert gas.json()["units"] == [{"index": 1, "sub_no": None, "place": None, "items": []}]
 
 
 def test_case_not_found(clients: tuple[TestClient, TestClient]) -> None:
