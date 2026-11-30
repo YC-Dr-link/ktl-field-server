@@ -5,6 +5,8 @@ photo_values (사진 업무: 시료채취 · 먼지)
 - `항목.칸`(예: `prec_1.flow`) = 그 기기 · 그 항목의 현재 사진(다시 찍기로 지운 사진 제외)에서 읽은 칸 값.
   확정된 값(confirmed · edited)만 쓰고, 나머지 칸은 비워 둔 뒤 `skipped_unconfirmed`로 센다.
 - `photo_first` = 그 기기 첫 사진의 저장 파일명 (값이 아니므로 확정과 상관없이 쓴다).
+- 값은 기본 Claydox 입력값(환산 · 정리 후, `app/services/claydox.py`), `values=raw`면 저장값 그대로, `both`면 뒤에 저장값 칼럼을 한 벌 더.
+- 머리글은 csv 기본 한국어(단위 포함), txt 기본 없음(Claydox 붙여넣기용), `header=keys`면 export key.
 
 merge_raw (가스 · 라돈: categories.yaml `export: [merge_raw]`)
 - `merge_id`로 고른 이 건의 끝난 병합 결과 표를 xlsm RAW 시트에 붙이는 배치 그대로 쓴다 (칼럼 · 행 순서 그대로).
@@ -36,7 +38,7 @@ from app.models import Case as CaseRow
 from app.models import local_now
 from app.models.exports import Export as ExportRow
 from app.models.photos import Photo as PhotoRow
-from app.services import audit
+from app.services import audit, claydox
 from app.services.cases import CategoryLookup, format_case_id, parse_case_id
 from app.services.events import EXPORT_DONE, EventBroker
 from app.services.merges import merge_raw_table
@@ -48,18 +50,19 @@ logger = logging.getLogger(__name__)
 
 EXPORT_ID_PREFIX = "ex_"
 MERGE_RAW = "merge_raw"
-PHOTO_FIRST = "photo_first"
+PHOTO_FIRST = claydox.PHOTO_FIRST
 PREVIEW_ROWS = 20
 _DELIMITERS = {"csv": ",", "txt": "\t"}  # 02 §2.5: txt는 탭 구분
 _EXPORT_ID_RE = re.compile(rf"^{EXPORT_ID_PREFIX}([1-9]\d{{0,17}})$")
-_UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\s]')  # Windows 파일 이름에 못 쓰는 글자 · 공백
 
 
 @dataclass(frozen=True)
 class Table:
-    columns: list[str]
+    columns: list[str]  # export key (오류 위치 · header=keys)
     rows: list[list[str]]
     skipped_unconfirmed: int
+    labels: list[str] | None = None  # 한국어 머리글 (없으면 columns)
 
 
 def format_export_id(pk: int) -> str:
@@ -113,8 +116,15 @@ def _parse_spec(export_spec: Sequence[str]) -> list[tuple[str, str] | None]:
     return parsed
 
 
-def build_photo_table(export_spec: Sequence[str], unit_count: int, photos: Sequence[PhotoRow]) -> Table:
-    """기기마다 한 행. `photos`는 다시 찍기로 지우지 않은 사진, id 오름차순."""
+def build_photo_table(
+    export_spec: Sequence[str],
+    unit_count: int,
+    photos: Sequence[PhotoRow],
+    rules: Sequence[Mapping[str, Any]] | None = None,
+    options: Mapping[str, str] | None = None,
+    values: str = "raw",
+) -> Table:
+    """기기마다 한 행. `photos`는 다시 찍기로 지우지 않은 사진, id 오름차순. `rules`는 export 칸마다 claydox 규칙."""
     current: dict[tuple[int, str], PhotoRow] = {}
     first_name: dict[int, str] = {}
     for photo in photos:  # id 오름차순 — 칸마다 마지막 사진이 남고, 기기마다 처음 사진 이름이 남는다
@@ -122,23 +132,34 @@ def build_photo_table(export_spec: Sequence[str], unit_count: int, photos: Seque
         first_name.setdefault(photo.unit_index, photo.stored_name)
 
     columns = _parse_spec(export_spec)
+    rules = rules or [{"label": key} for key in export_spec]
+    is_value = [c not in (None, ("", "")) for c in columns]
+    raw_at = [i for i, v in enumerate(is_value) if v] if values == "both" else []
     rows: list[list[str]] = []
     skipped = 0
     for unit in range(1, unit_count + 1):
-        row: list[str] = []
+        stored: list[str] = []
         for column in columns:
             if column is None:
-                row.append("")
+                stored.append("")
             elif column == ("", ""):
                 # TODO(확인 필요): "첫 사진" = 그 기기에서 가장 먼저 올린 사진(지금) vs 촬영 항목 순서상 첫 칸 사진
-                row.append(first_name.get(unit, ""))
+                stored.append(first_name.get(unit, ""))
             else:
                 value = _confirmed_value(current.get((unit, column[0])), column[1])
                 if value is None:
                     skipped += 1
-                row.append(value or "")
-        rows.append(row)
-    return Table(columns=list(export_spec), rows=rows, skipped_unconfirmed=skipped)
+                stored.append(value or "")
+        row = stored
+        if values != "raw":
+            row = [
+                claydox.to_claydox(v, rule, options or {}) if v and value_col else v
+                for v, value_col, rule in zip(stored, is_value, rules)
+            ]
+        rows.append(row + [stored[i] for i in raw_at])
+    keys = list(export_spec) + [f"{export_spec[i]}:raw" for i in raw_at]
+    labels = [claydox.header(r) for r in rules] + [f"{claydox.header(rules[i])}(원래값)" for i in raw_at]
+    return Table(columns=keys, rows=rows, skipped_unconfirmed=skipped, labels=labels)
 
 
 def _bad_merge_table(reason: str) -> ApiError:
@@ -172,12 +193,21 @@ def build_merge_table(raw: Mapping[str, Any]) -> Table:
     return Table(columns=columns, rows=rows, skipped_unconfirmed=0)
 
 
-def render(table: Table, fmt: str) -> str:
+def header_row(table: Table, header: str) -> list[str] | None:
+    """머리글 행. ko = 한국어(단위 포함), keys = export key, none = 없음."""
+    if header == "none":
+        return None
+    return table.labels if header == "ko" and table.labels else table.columns
+
+
+def render(table: Table, fmt: str, header: str = "keys") -> str:
     """CSV(쉼표) · TXT(탭). 줄바꿈은 엑셀에 맞게 CRLF."""
     buf = io.StringIO(newline="")
     writer = csv.writer(buf, delimiter=_DELIMITERS[fmt], lineterminator="\r\n")
-    # TODO(확인 필요): xlsm에 붙여 넣을 때 머리글(칼럼 이름) 행이 있어야 하는지 — 지금은 첫 줄에 export 칼럼 이름
-    writer.writerow(table.columns)
+    # TODO(확인 필요): Claydox · xlsm에 붙일 때 머리글 행이 필요한지(질문지 B-1 · B-3) — 지금 csv 기본 있음, txt 기본 없음
+    head = header_row(table, header)
+    if head is not None:
+        writer.writerow(head)
     writer.writerows(table.rows)
     return buf.getvalue()
 
@@ -190,17 +220,18 @@ def _encodable(text: str, encoding: str) -> bool:
     return True
 
 
-def encode(table: Table, fmt: str, encoding: str) -> bytes:
-    """파일 내용. cp949로 못 쓰는 글자가 있으면 깨진 파일 대신 400 — 어느 기기 · 칼럼인지 알려 준다."""
+def encode(table: Table, fmt: str, encoding: str, header: str = "keys") -> bytes:
+    """파일 내용. utf-8은 BOM을 붙인다(엑셀이 한글을 바로 읽게, NFR-03).
+    cp949로 못 쓰는 글자가 있으면 깨진 파일 대신 400 — 어느 기기 · 칼럼인지 알려 준다."""
     try:
-        return render(table, fmt).encode(encoding)
+        return render(table, fmt, header).encode("utf-8-sig" if encoding == "utf-8" else encoding)
     except UnicodeEncodeError:
         pass
     fields: dict[str, str] = {}
     message = f"{encoding}로 쓸 수 없는 글자가 있습니다. utf-8로 내보내세요."
     # 칸 이름 = 칼럼 이름. 병합 결과는 모듈이 칼럼 이름을 정해 겹칠 수 있으므로 겹치면 `#순번`을 붙인다
     names = [c if table.columns.count(c) == 1 else f"{c}#{i}" for i, c in enumerate(table.columns, start=1)]
-    for name, column in zip(names, table.columns):  # 병합 결과 칼럼 이름은 모듈이 정하므로 머리글도 확인한다
+    for name, column in zip(names, header_row(table, header) or []):  # 병합 결과 칼럼 이름은 모듈이 정하므로 머리글도 확인한다
         if not _encodable(column, encoding):
             fields[f"columns.{name}"] = message
     for line, row in enumerate(table.rows, start=1):  # photo_values는 기기 번호, merge_raw는 행 번호
@@ -210,16 +241,15 @@ def encode(table: Table, fmt: str, encoding: str) -> bytes:
     raise validation_error(fields, f"{encoding}로 쓸 수 없는 값이 있습니다.")
 
 
-def _validate(body: ExportCreate, category: Mapping[str, Any] | None) -> list[str]:
-    """요청한 kind로 이 분류를 내보낼 수 있는지 확인하고 export 칼럼 목록을 돌려준다."""
+def _validate(body: ExportCreate, category: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """요청한 kind로 이 분류를 내보낼 수 있는지 확인하고 export 칼럼마다 (key, claydox 규칙)을 돌려준다."""
     fields: dict[str, str] = {}
     if body.format == "xlsx":
         fields["format"] = "xlsx는 아직 지원하지 않습니다. csv 또는 txt를 쓰세요."  # TODO(확인 필요): xlsx 담당 이슈
     if body.include_photos and body.kind != "photo_values":
         fields["include_photos"] = "사진 묶음(zip)은 사진 업무(photo_values)만 만들 수 있습니다."
-    category = category or {}
-    export_spec = [str(c) for c in category.get("export") or []]
-    is_merge_category = MERGE_RAW in export_spec
+    rules = claydox.column_rules(category)
+    is_merge_category = any(key == MERGE_RAW for key, _ in rules)
     if body.kind == "photo_values" and (not category.get("items") or is_merge_category):
         fields["kind"] = "이 분류는 사진 업무가 아닙니다."
     if body.kind != MERGE_RAW and body.merge_id is not None:
@@ -231,7 +261,7 @@ def _validate(body: ExportCreate, category: Mapping[str, Any] | None) -> list[st
             fields["merge_id"] = "내보낼 병합 결과(merge_id)를 골라야 합니다."
     if fields:
         raise validation_error(fields)
-    return export_spec
+    return rules
 
 
 def _watermark_text(receipt_no: str, photo: PhotoRow) -> str:
@@ -258,7 +288,7 @@ def _write_zip(
             zf.writestr("photos_skipped.txt", note.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
 
 
-def _write_new(target_dir: Path, base_name: str, ext: str, write: Callable[[BinaryIO], None]) -> Path:
+def _write_new(target_dir: Path, base_name: str, ext: str, write: Callable[[BinaryIO, str], None]) -> Path:
     """같은 이름이 있으면 `_2`, `_3` …을 붙여 새 파일로 쓴다 (이전 내보내기 파일을 덮어쓰지 않게). 쓰다 실패하면 지운다."""
     target_dir.mkdir(parents=True, exist_ok=True)
     for n in range(1, 1000):
@@ -269,7 +299,7 @@ def _write_new(target_dir: Path, base_name: str, ext: str, write: Callable[[Bina
             continue
         try:
             with out:
-                write(out)
+                write(out, path.stem)  # zip 안 값 파일 이름이 `_2` 붙은 zip 이름과 같게
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -290,7 +320,8 @@ def create_export(
     case = db.get(CaseRow, parse_case_id(case_id))
     if case is None:
         raise not_found("접수 건을 찾을 수 없습니다.")
-    export_spec = _validate(body, category_lookup(case.category))
+    category = category_lookup(case.category) or {}
+    rules = _validate(body, category)
 
     merge_pk: int | None = None
     photos: Sequence[PhotoRow] = []
@@ -301,18 +332,23 @@ def create_export(
         photos = db.scalars(
             select(PhotoRow).where(PhotoRow.case_id == case.id, PhotoRow.status != "deleted").order_by(PhotoRow.id)
         ).all()
-        table = build_photo_table(export_spec, case.unit_count, photos)
-    # TODO(확인 필요): utf-8 파일에 BOM을 붙일지 (엑셀에서 바로 열면 BOM이 없을 때 한글이 깨진다) — 지금은 BOM 없음
+        table = build_photo_table(
+            [key for key, _ in rules], case.unit_count, photos, [rule for _, rule in rules], case.options or {}, body.values
+        )
     # 요청에 encoding이 없으면 관리 설정의 기본 인코딩
     encoding = body.encoding if "encoding" in body.model_fields_set else read_settings(db).export_encoding
-    data = encode(table, body.format, encoding)
+    # txt 사진 업무 = Claydox 붙여넣기 시험용이라 머리글 없이. 병합 결과는 RAW 시트 배치 그대로라 예전처럼 머리글 있음
+    header = body.header or ("none" if body.format == "txt" and body.kind != MERGE_RAW else "ko")
+    data = encode(table, body.format, encoding, header)
 
     now = local_now()
-    base_name = f"{case.receipt_no}_{_UNSAFE_NAME.sub('_', case.category)}_{now:%Y%m%d-%H%M%S}"
-    values_name = f"{base_name}.{body.format}"
-    ext, write = f".{body.format}", lambda out: out.write(data)
+    # TODO(확인 필요): 세부 접수번호(예 26-000123-01-1)를 파일 이름에 넣을지 — 기기별 세부 번호는 #44 답 대기
+    base_name = _UNSAFE_NAME.sub("_", f"{case.receipt_no}_{category.get('label') or case.category}")
+    ext, write = f".{body.format}", lambda out, _stem: out.write(data)
     if body.include_photos:
-        ext, write = ".zip", lambda out: _write_zip(out, storage_dir, case.receipt_no, values_name, data, photos)
+        ext, write = ".zip", lambda out, stem: _write_zip(
+            out, storage_dir, case.receipt_no, f"{stem}.{body.format}", data, photos
+        )
     path = _write_new(storage_dir / "exports" / format_case_id(case.id), base_name, ext, write)
     row = ExportRow(
         case_id=case.id,
@@ -323,7 +359,7 @@ def create_export(
         status="done",
         file_name=path.name,
         file_path=path.relative_to(storage_dir).as_posix(),
-        preview={"columns": table.columns, "rows": table.rows[:PREVIEW_ROWS]},
+        preview={"columns": header_row(table, "keys" if header == "none" else header), "rows": table.rows[:PREVIEW_ROWS]},
         skipped_unconfirmed=table.skipped_unconfirmed,
         merge_id=merge_pk,
         created_by=actor,
@@ -334,7 +370,10 @@ def create_export(
         db.flush()
         audit.record(
             db, "export.create", format_export_id(row.id), actor=actor, case_pk=case.id,
-            detail={"kind": body.kind, "format": body.format, "file_name": row.file_name},
+            detail={
+                "kind": body.kind, "format": body.format, "file_name": row.file_name,
+                "header": header, "values": body.values,
+            },
         )
         db.commit()
     except BaseException:

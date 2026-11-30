@@ -137,6 +137,8 @@ ExportKind = Literal["photo_values", "merge_raw"]
 ExportFormat = Literal["csv", "txt", "xlsx"]
 ExportEncoding = Literal["cp949", "utf-8"]
 ExportStatus = Literal["queued", "running", "done", "failed"]
+ExportHeader = Literal["ko", "keys", "none"]
+ExportValues = Literal["claydox", "raw", "both"]
 
 
 class ExportCreate(BaseModel):
@@ -145,6 +147,9 @@ class ExportCreate(BaseModel):
     encoding: ExportEncoding = "cp949"
     include_photos: bool = False
     merge_id: str | None = Field(default=None, description="kind=merge_raw일 때")
+    # TODO(확인 필요): ktl-hub#22 C4 · C11 — OpenAPI 반영 전 추가 칸 (선택 칸이라 예전 요청도 그대로 동작)
+    header: ExportHeader | None = Field(default=None, description="머리글: ko(한국어) · keys(내부 key) · none. 없으면 csv=ko, txt=none")
+    values: ExportValues = Field(default="claydox", description="claydox(환산 · 정리 후) · raw(저장값 그대로) · both(두 벌)")
 
 
 class ExportPreview(BaseModel):
