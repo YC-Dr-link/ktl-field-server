@@ -122,6 +122,10 @@ class Photo(BaseModel):
     read_ms: int | None
 
 
+class PhotoList(BaseModel):
+    items: list[Photo]
+
+
 class ValueChange(BaseModel):
     key: str
     value: str

@@ -1,12 +1,14 @@
 """사진 업로드·조회·수정 라우터 (§2.3)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_actor, get_category_lookup, get_event_broker, get_settings
-from app.api.schemas import Photo, ValuesPatch
+from app.api.schemas import Photo, PhotoList, ValuesPatch
 from app.models import ServerSettings, get_db
+from app.services import photo_query
 from app.services import photos as photo_service
 from app.services import values as value_service
 from app.services.cases import CategoryLookup
@@ -47,6 +49,34 @@ def upload_photo(
         read_queue=request.app.state.read_queue,
         events=events,
     )
+
+
+@router.get("/cases/{case_id}/photos", response_model=PhotoList, summary="건의 사진 목록")
+def list_photos(case_id: str, db: Session = Depends(get_db)) -> PhotoList:
+    return PhotoList(items=photo_query.list_photos(db, case_id))
+
+
+@router.get(
+    "/photos/{photo_id}", response_model=Photo, summary="판독 상태·값·경고", responses={404: {"description": "없는 사진"}}
+)
+def get_photo(photo_id: str, db: Session = Depends(get_db)) -> Photo:
+    return photo_query.get_photo(db, photo_id)
+
+
+@router.get(
+    "/photos/{photo_id}/image",
+    response_class=FileResponse,
+    summary="이미지",
+    responses={200: {"description": "JPEG", "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}}}},
+)
+def get_photo_image(
+    photo_id: str,
+    variant: photo_query.Variant = Query(default="thumb"),
+    db: Session = Depends(get_db),
+    settings: ServerSettings = Depends(get_settings),
+) -> FileResponse:
+    path, media_type = photo_query.image_file(db, settings.storage_dir, photo_id, variant)
+    return FileResponse(path, media_type=media_type)
 
 
 @router.patch(
