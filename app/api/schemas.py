@@ -87,6 +87,7 @@ class CaseList(BaseModel):
 
 
 PhotoStatus = Literal["queued", "reading", "done", "failed", "deleted"]
+TakenAtKind = Literal["exif", "filename", "shot", "file", "upload"]
 ValueStatus = Literal["auto", "needs_check", "confirmed", "edited"]
 
 
@@ -124,6 +125,11 @@ class Photo(BaseModel):
     warnings: list[PhotoWarning]
     error: str | None
     read_ms: int | None
+    original_name: str | None = Field(default=None, examples=["20260609_173001.jpg"], description="휴대폰의 원래 파일명")
+    taken_at: str | None = Field(default=None, json_schema_extra={"format": "date-time"}, description="촬영 시각")
+    taken_at_kind: TakenAtKind | None = Field(
+        default=None, description="촬영 시각 근거: exif · filename(원래 파일명) · shot(앱 카메라) · file(파일 시각) · upload(받은 시각)"
+    )
 
 
 class ValueChange(BaseModel):
