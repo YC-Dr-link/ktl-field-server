@@ -7,6 +7,7 @@ from app.api.deps import get_settings
 from app.api.schemas import Category, CategoryList
 from app.models import ServerSettings
 from app.modules import load_categories
+from app.rules import item_rules
 
 router = APIRouter(tags=["cases"])
 
@@ -21,7 +22,7 @@ def list_categories(settings: ServerSettings = Depends(get_settings)) -> Categor
                 category=c["category"],
                 label=c["label"],
                 options=c.get("options") or [],
-                items=c.get("items") or [],
+                items=[{**i, "rules": item_rules(c, str(i.get("key")))} for i in c.get("items") or []],
                 export=c.get("export") or [],
             )
             for c in data["categories"]

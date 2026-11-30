@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Any
 
+from app import rules as value_rules
 from app.worker.child import READY, run
 from app.worker.values import NEEDS_CHECK_BELOW, to_api_values
 
@@ -51,6 +52,7 @@ class ReadJob:
     unit_index: int | None = None
     timeout: float | None = None
     confidence_threshold: float = NEEDS_CHECK_BELOW
+    rules: dict[str, dict[str, Any]] | None = None  # 칸별 형식 · 범위 (측정기 옵션 고른 뒤, app/rules.py)
 
 
 @dataclass
@@ -213,11 +215,12 @@ class ReadQueue:
             return ReadOutcome(job.photo_id, "failed", error=CRASH_MESSAGE, read_ms=_ms(start))
         if not reply.get("ok"):
             return ReadOutcome(job.photo_id, "failed", error=reply.get("error"), read_ms=reply.get("read_ms"))
+        values = _values(job, reply["values"])
         return ReadOutcome(
             job.photo_id,
             "done",
-            values=_values(job, reply["values"]),
-            warnings=reply["warnings"],
+            values=values,
+            warnings=reply["warnings"] + value_rules.apply(values, job.rules or {}),  # 규칙 밖 = 신뢰도와 관계없이 확인 필요
             read_ms=reply["read_ms"],
         )
 

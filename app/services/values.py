@@ -5,10 +5,13 @@
 - 이미 확정된 값을 다시 확정하거나 고치면 409 ALREADY_CONFIRMED. 완료된 건의 사진은 409 CASE_COMPLETED.
 - 단, 관리 화면(`allow_reedit`)은 열린 건(다시 연 건 포함)의 확정 값을 사유와 함께 고칠 수 있다 (#39):
   고친 값은 `edited`로 다시 확정, 이력 + 감사 로그 `value.reedit`(이전 값 · 새 값 · 사유 · 이전 상태 · 이전 확정자).
+- 칸별 형식 · 범위 규칙(app/rules.py) 밖 값은 사유 없이 확정 못 한다 → 400 OUT_OF_RULE (#42).
+  사유가 있으면 확정하고 감사 로그 `value.confirm_out_of_rule`(값 · 경고 코드 · 사유).
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from sqlalchemy import exists, select, update
@@ -20,6 +23,7 @@ from app.models import Case as CaseRow
 from app.models import local_now, to_iso
 from app.models.photos import Photo as PhotoRow
 from app.models.photos import ValueEdit
+from app.rules import check, rules_for
 from app.services import audit
 from app.services.cases import PHOTO_ID_PREFIX
 from app.services.events import PHOTO_VALUES, EventBroker
@@ -69,6 +73,7 @@ def patch_values(
     actor: str,
     events: EventBroker | None = None,
     allow_reedit: bool = False,
+    category_lookup: Callable[[str], Mapping[str, Any] | None] | None = None,
 ) -> Photo:
     photo_pk = parse_photo_id(photo_id)
     if len(body.values) > MAX_VALUES:
@@ -83,6 +88,7 @@ def patch_values(
             raise validation_error({"photo": "판독이 끝난 사진만 값을 수정·확정할 수 있습니다."})
 
         # 판독 결과 순서 그대로 두고, 고칠 값만 위치(index)로 찾는다
+        rules = rules_for(category_lookup(case.category) if category_lookup else None, photo.item_key, case.options or {})
         stored: list[dict[str, Any]] = [dict(v) for v in photo.values or []]
         positions: dict[str, list[int]] = {}
         for pos, v in enumerate(stored):
@@ -90,6 +96,8 @@ def patch_values(
 
         fields: dict[str, str] = {}
         already: list[str] = []
+        out_of_rule: dict[str, str] = {}
+        flagged: dict[str, list[str]] = {}  # 칸 key → 사유와 함께 확정하는 규칙 밖 경고 코드
         seen: set[str] = set()
         targets: list[tuple[int, Any]] = []  # (stored 위치, 요청 값)
         for i, change in enumerate(body.values):
@@ -118,6 +126,13 @@ def patch_values(
             elif change.reason is not None and (problem := text_problem(change.reason)):
                 fields[f"{where}.reason"] = problem
             reedit = allow_reedit and changed  # 값을 안 바꾼 재확정은 두 번 누름이라 그대로 409
+            problems = check(change.value, rules[change.key]) if change.key in rules else []
+            confirming = reedit or (body.confirm and old.get("status") not in CONFIRMED)  # 이미 확정된 값은 아래 409
+            if problems and confirming:
+                if (change.reason or "").strip():
+                    flagged[change.key] = [code for code, _ in problems]
+                else:
+                    out_of_rule[f"{where}.reason"] = " ".join(why for _, why in problems) + " 확정하려면 사유를 적어 주세요."
             if old.get("status") in CONFIRMED and (changed or body.confirm) and not reedit:
                 already.append(change.key)
             targets.append((found[0], change))
@@ -127,6 +142,8 @@ def patch_values(
                     fields[f"values[{key}]"] = "확인 필요 값을 확인하지 않고 확정할 수 없습니다."
         if fields:
             raise validation_error(fields)
+        if out_of_rule:
+            raise ApiError(400, "OUT_OF_RULE", "형식 · 범위 밖 값은 사유를 적어야 확정할 수 있습니다.", {"fields": out_of_rule})
         if already:
             hint = "고치려면 새 값과 사유를 적어 주세요." if allow_reedit else "사무실 화면에서 사유를 적어 고칠 수 있어요."
             raise ApiError(409, "ALREADY_CONFIRMED", f"이미 확정된 값입니다. {hint}", {"keys": already})
@@ -169,6 +186,12 @@ def patch_values(
         if not dirty:  # 바뀐 것이 없으면 쓰지 않는다 (건 갱신 시각 · 알림이 헛돌지 않게)
             db.rollback()
             return to_photo(photo)
+        for key, codes in flagged.items():
+            change = next(c for _, c in targets if c.key == key)
+            audit.record(
+                db, "value.confirm_out_of_rule", photo_id, actor=actor, case_pk=photo.case_id,
+                detail={"key": key, "value": change.value, "codes": codes, "reason": (change.reason or "").strip()},
+            )
         if body.confirm:
             keys = [change.key for _, change in targets]
             audit.record(db, "value.confirm", photo_id, actor=actor, case_pk=photo.case_id, detail={"keys": keys})

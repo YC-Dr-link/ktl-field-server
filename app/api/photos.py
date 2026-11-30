@@ -53,7 +53,7 @@ def upload_photo(
     "/photos/{photo_id}/values",
     response_model=Photo,
     summary="값 수정·확정. 바꾼 값은 reason 필수 (관리 API는 열린 건의 확정 값도 사유와 함께 고침)",
-    responses={400: {"description": "사유 없는 수정 · 확인 필요 값 미처리 확정"}, 409: {"description": "완료된 건 · 확정된 값 재확정"}},
+    responses={400: {"description": "사유 없는 수정 · 확인 필요 값 미처리 확정 · 규칙 밖 값을 사유 없이 확정(OUT_OF_RULE)"}, 409: {"description": "완료된 건 · 확정된 값 재확정"}},
 )
 def patch_photo_values(
     photo_id: str,
@@ -62,5 +62,8 @@ def patch_photo_values(
     actor: str = Depends(get_actor),
     events: EventBroker = Depends(get_event_broker),
     phone: bool = Depends(is_phone_app),
+    lookup: CategoryLookup = Depends(get_category_lookup),
 ) -> Photo:
-    return value_service.patch_values(db, photo_id, body, actor=actor, events=events, allow_reedit=not phone)
+    return value_service.patch_values(
+        db, photo_id, body, actor=actor, events=events, allow_reedit=not phone, category_lookup=lookup
+    )

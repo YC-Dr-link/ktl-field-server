@@ -20,6 +20,12 @@ class CategoryItem(BaseModel):
     label: str = Field(examples=["정밀오차 1"])
     reader: str = Field(examples=["flowmeter"], description="none이면 판독 없이 사진만")
     required: bool
+    # TODO(확인 필요): ktl-hub#22 C5 — OpenAPI 반영 전 추가 칸
+    rules: dict[str, Any] = Field(
+        default_factory=dict,
+        description="칸 key → 형식 · 범위 규칙 (number: min · max · decimals · suspect / text: pattern / by_option: 측정기별)",
+        examples=[{"flow": {"type": "number", "min": 0.1, "max": 30}}],
+    )
 
 
 class Category(BaseModel):
