@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models import Base, local_now
@@ -61,3 +61,25 @@ class ValueEdit(Base):
     reason: Mapped[str] = mapped_column(Text)
     edited_by: Mapped[str] = mapped_column(String(64))
     edited_at: Mapped[datetime] = mapped_column(_TS, default=local_now)
+
+
+class SlotValue(Base):
+    """사진 없이 사무실에서 직접 넣은 칸 값 (#39) — 값 출처 = 직접 입력(사진 없음).
+
+    칸(건 × 기기 × 항목)마다 한 행. `values`는 API `Value` 모양 dict 목록이고 넣는 즉시 확정(confirmed)이다.
+    내보내기는 이 값을 사진 값보다 먼저 쓴다 (나중에 사진이 올라와도 값은 두고 "대조 필요"만 표시).
+    """
+
+    __tablename__ = "slot_values"
+    __table_args__ = (
+        UniqueConstraint("case_id", "unit_index", "item_key", name="uq_slot_values_slot"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    case_id: Mapped[int] = mapped_column(ForeignKey("cases.id"), index=True)
+    unit_index: Mapped[int] = mapped_column(Integer)
+    item_key: Mapped[str] = mapped_column(String(32))
+    values: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    updated_by: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(_TS, default=local_now)

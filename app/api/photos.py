@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_actor, get_category_lookup, get_event_broker, get_settings
+from app.api.deps import get_actor, get_category_lookup, get_event_broker, get_settings, is_phone_app
 from app.api.schemas import Photo, ValuesPatch
 from app.models import ServerSettings, get_db
 from app.services import photos as photo_service
@@ -52,7 +52,7 @@ def upload_photo(
 @router.patch(
     "/photos/{photo_id}/values",
     response_model=Photo,
-    summary="값 수정·확정. 바꾼 값은 reason 필수",
+    summary="값 수정·확정. 바꾼 값은 reason 필수 (관리 API는 열린 건의 확정 값도 사유와 함께 고침)",
     responses={400: {"description": "사유 없는 수정 · 확인 필요 값 미처리 확정"}, 409: {"description": "완료된 건 · 확정된 값 재확정"}},
 )
 def patch_photo_values(
@@ -61,5 +61,6 @@ def patch_photo_values(
     db: Session = Depends(get_db),
     actor: str = Depends(get_actor),
     events: EventBroker = Depends(get_event_broker),
+    phone: bool = Depends(is_phone_app),
 ) -> Photo:
-    return value_service.patch_values(db, photo_id, body, actor=actor, events=events)
+    return value_service.patch_values(db, photo_id, body, actor=actor, events=events, allow_reedit=not phone)

@@ -4,6 +4,7 @@ photo_values (사진 업무: 시료채취 · 먼지)
 - 기기 1대 = 1행, 칼럼 = categories.yaml `export` 순서 그대로.
 - `항목.칸`(예: `prec_1.flow`) = 그 기기 · 그 항목의 현재 사진(다시 찍기로 지운 사진 제외)에서 읽은 칸 값.
   확정된 값(confirmed · edited)만 쓰고, 나머지 칸은 비워 둔 뒤 `skipped_unconfirmed`로 센다.
+  사진 없이 직접 넣은 값(#39)이 있으면 그 값을 먼저 쓴다 (나중에 올라온 사진 값보다 우선).
 - `photo_first` = 그 기기 첫 사진의 저장 파일명 (값이 아니므로 확정과 상관없이 쓴다).
 
 merge_raw (가스 · 라돈: categories.yaml `export: [merge_raw]`)
@@ -37,7 +38,7 @@ from app.models import local_now
 from app.models.exports import Export as ExportRow
 from app.models.photos import Photo as PhotoRow
 from app.services import audit
-from app.services.cases import CategoryLookup, format_case_id, parse_case_id
+from app.services.cases import CategoryLookup, ManualMap, format_case_id, manual_slots, parse_case_id
 from app.services.events import EXPORT_DONE, EventBroker
 from app.services.merges import merge_raw_table
 from app.services.settings import read_settings
@@ -113,8 +114,10 @@ def _parse_spec(export_spec: Sequence[str]) -> list[tuple[str, str] | None]:
     return parsed
 
 
-def build_photo_table(export_spec: Sequence[str], unit_count: int, photos: Sequence[PhotoRow]) -> Table:
-    """기기마다 한 행. `photos`는 다시 찍기로 지우지 않은 사진, id 오름차순."""
+def build_photo_table(
+    export_spec: Sequence[str], unit_count: int, photos: Sequence[PhotoRow], manual: ManualMap | None = None
+) -> Table:
+    """기기마다 한 행. `photos`는 다시 찍기로 지우지 않은 사진, id 오름차순. `manual`은 사진 없이 넣은 값."""
     current: dict[tuple[int, str], PhotoRow] = {}
     first_name: dict[int, str] = {}
     for photo in photos:  # id 오름차순 — 칸마다 마지막 사진이 남고, 기기마다 처음 사진 이름이 남는다
@@ -133,7 +136,8 @@ def build_photo_table(export_spec: Sequence[str], unit_count: int, photos: Seque
                 # TODO(확인 필요): "첫 사진" = 그 기기에서 가장 먼저 올린 사진(지금) vs 촬영 항목 순서상 첫 칸 사진
                 row.append(first_name.get(unit, ""))
             else:
-                value = _confirmed_value(current.get((unit, column[0])), column[1])
+                typed = next((v for v in (manual or {}).get((unit, column[0]), []) if v.get("key") == column[1]), None)
+                value = str(typed["value"]) if typed else _confirmed_value(current.get((unit, column[0])), column[1])
                 if value is None:
                     skipped += 1
                 row.append(value or "")
@@ -301,7 +305,7 @@ def create_export(
         photos = db.scalars(
             select(PhotoRow).where(PhotoRow.case_id == case.id, PhotoRow.status != "deleted").order_by(PhotoRow.id)
         ).all()
-        table = build_photo_table(export_spec, case.unit_count, photos)
+        table = build_photo_table(export_spec, case.unit_count, photos, manual_slots(db, [case.id])[case.id])
     # TODO(확인 필요): utf-8 파일에 BOM을 붙일지 (엑셀에서 바로 열면 BOM이 없을 때 한글이 깨진다) — 지금은 BOM 없음
     # 요청에 encoding이 없으면 관리 설정의 기본 인코딩
     encoding = body.encoding if "encoding" in body.model_fields_set else read_settings(db).export_encoding

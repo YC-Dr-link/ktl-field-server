@@ -8,11 +8,12 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.api.errors import not_found, validation_error
+from app.api.errors import ApiError, not_found, validation_error
 from app.api.schemas import Case, CaseCreate, CaseSummary, ItemStatus, Progress, Unit, UnitItem
 from app.models import Case as CaseRow
 from app.models import CaseReopen, local_now, to_iso
 from app.models.photos import Photo as PhotoRow
+from app.models.photos import SlotValue
 from app.services import audit
 from app.services.events import CASE_UPDATED, EventBroker
 from app.services.text import text_problem
@@ -23,6 +24,8 @@ _CASE_ID_RE = re.compile(r"^case_([1-9]\d{0,17})$")
 
 # (unit_index, item_key) → (photo_id, 칸 상태)
 SlotMap = Mapping[tuple[int, str], tuple[str, ItemStatus]]
+# (unit_index, item_key) → 사진 없이 직접 넣은 값 목록 (#39)
+ManualMap = Mapping[tuple[int, str], list[dict[str, Any]]]
 CategoryLookup = Callable[[str], Mapping[str, Any] | None]
 
 
@@ -61,14 +64,22 @@ def item_status(photo_status: str | None, value_statuses: list[str]) -> ItemStat
     return "done"
 
 
-def build_units(category: Mapping[str, Any] | None, unit_count: int, slots: SlotMap) -> list[Unit]:
-    """기기(units) × 촬영 항목(items) 표를 만든다. 기기 번호는 1부터."""
+def build_units(
+    category: Mapping[str, Any] | None, unit_count: int, slots: SlotMap, manual: ManualMap | None = None
+) -> list[Unit]:
+    """기기(units) × 촬영 항목(items) 표를 만든다. 기기 번호는 1부터.
+
+    사진 없이 직접 넣은 값이 있는 칸은 confirmed (넣는 즉시 확정). 그 뒤 사진이 오면 compare_needed.
+    """
     items = (category or {}).get("items") or []
     units: list[Unit] = []
     for index in range(1, unit_count + 1):
         unit_items = []
         for item in items:
             photo_id, status = slots.get((index, item["key"]), (None, "empty"))
+            manual_values = (manual or {}).get((index, item["key"])) or []
+            if manual_values:
+                status = "confirmed"
             unit_items.append(
                 UnitItem(
                     key=item["key"],
@@ -76,6 +87,8 @@ def build_units(category: Mapping[str, Any] | None, unit_count: int, slots: Slot
                     required=bool(item.get("required", False)),
                     photo_id=photo_id,
                     status=status,
+                    manual_values=manual_values,
+                    compare_needed=bool(manual_values and photo_id),
                 )
             )
         units.append(Unit(index=index, items=unit_items))
@@ -108,6 +121,15 @@ def _photo_slots(db: Session, case_ids: list[int]) -> dict[int, dict[tuple[int, 
             format_photo_id(photo.id),
             item_status(photo.status, statuses),
         )
+    return result
+
+
+def manual_slots(db: Session, case_ids: list[int]) -> dict[int, dict[tuple[int, str], list[dict[str, Any]]]]:
+    """건별로 사진 없이 직접 넣은 칸 값 (#39)."""
+    result: dict[int, dict[tuple[int, str], list[dict[str, Any]]]] = {pk: {} for pk in case_ids}
+    if case_ids:
+        for row in db.scalars(select(SlotValue).where(SlotValue.case_id.in_(case_ids))):
+            result[row.case_id][(row.unit_index, row.item_key)] = list(row.values or [])
     return result
 
 
@@ -179,7 +201,9 @@ def get_case(db: Session, case_id: str, category_lookup: CategoryLookup) -> Case
     row = db.get(CaseRow, parse_case_id(case_id))
     if row is None:
         raise not_found("접수 건을 찾을 수 없습니다.")
-    units = build_units(category_lookup(row.category), row.unit_count, _photo_slots(db, [row.id])[row.id])
+    units = build_units(
+        category_lookup(row.category), row.unit_count, _photo_slots(db, [row.id])[row.id], manual_slots(db, [row.id])[row.id]
+    )
     return to_case(row, units)
 
 
@@ -207,8 +231,9 @@ def list_cases(
     has_more = len(rows) > limit
     rows = rows[:limit]
     slots = _photo_slots(db, [row.id for row in rows])
+    manual = manual_slots(db, [row.id for row in rows])
     items = [
-        to_summary(row, build_units(category_lookup(row.category), row.unit_count, slots[row.id]))
+        to_summary(row, build_units(category_lookup(row.category), row.unit_count, slots[row.id], manual[row.id]))
         for row in rows
     ]
     next_cursor = format_case_id(rows[-1].id) if has_more and rows else None
@@ -242,6 +267,67 @@ def reopen_case(
             raise validation_error({"status": "완료된 건만 다시 열 수 있습니다."}, "이미 열려 있는 건입니다.")
         db.add(CaseReopen(case_id=pk, reason=reason, reopened_by=actor, reopened_at=now))
         audit.record(db, "case.reopen", case_id, actor=actor, case_pk=pk, detail={"reason": reason})
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    if events is not None:
+        events.publish(CASE_UPDATED, {"case_id": case_id})
+    return get_case(db, case_id, category_lookup)
+
+
+def _unconfirmed_slots(db: Session, row: CaseRow, category: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """건 완료를 막는 칸 목록 (#39).
+
+    칸은 (사진 값이 모두 확정) 또는 (사진 없이 직접 넣은 값) 이면 통과. 통과 못한 칸 중
+    필수 칸이거나 판독 대기 · 미확정 값이 있는 칸이 완료를 막는다 (선택 칸의 빈 칸 · 판독 실패는 막지 않음).
+    TODO(확인 필요): "해당 없음" 칸 표시는 #43(칸 조정 API) 뒤에 이 조건에 더한다.
+    """
+    photos: dict[tuple[int, str], PhotoRow] = {}
+    for photo in db.scalars(
+        select(PhotoRow).where(PhotoRow.case_id == row.id, PhotoRow.status != "deleted").order_by(PhotoRow.id)
+    ):
+        photos[(photo.unit_index, photo.item_key)] = photo
+    manual = manual_slots(db, [row.id])[row.id]
+    blocking: list[dict[str, Any]] = []
+    for index in range(1, row.unit_count + 1):
+        for item in (category or {}).get("items") or []:
+            slot = (index, item["key"])
+            photo = photos.get(slot)
+            statuses = [str(v.get("status")) for v in (photo.values or [])] if photo else []
+            done = photo is not None and photo.status == "done" and all(s in ("confirmed", "edited") for s in statuses)
+            if manual.get(slot) or done:
+                continue
+            if item.get("required") or (photo is not None and photo.status in ("queued", "reading", "done")):
+                status = item_status(photo.status, statuses) if photo else "empty"
+                blocking.append({"unit_index": index, "item_key": item["key"], "status": status})
+    return blocking
+
+
+def complete_case(
+    db: Session, case_id: str, category_lookup: CategoryLookup, *, actor: str, events: EventBroker | None = None
+) -> Case:
+    """건 완료 (§2.2). 확정 안 된 칸이 있으면 409 + `detail.unconfirmed`."""
+    pk = parse_case_id(case_id)
+    try:
+        row = db.get(CaseRow, pk)
+        if row is None:
+            raise not_found("접수 건을 찾을 수 없습니다.")
+        if row.status != "open":
+            raise ApiError(409, "CASE_COMPLETED", "이미 완료된 건입니다.")
+        if blocking := _unconfirmed_slots(db, row, category_lookup(row.category)):
+            # TODO(확인 필요): 미확정 409의 code — 계약(02 §1.1) enum에 맞는 것이 없어 UNCONFIRMED_VALUES로 둠
+            raise ApiError(
+                409, "UNCONFIRMED_VALUES", "확정하지 않은 칸이 있어 완료할 수 없습니다.", {"unconfirmed": blocking}
+            )
+        now = local_now()
+        # 조건부 UPDATE — 동시에 두 번 눌러도 한 번만 완료
+        done = db.execute(
+            update(CaseRow).where(CaseRow.id == pk, CaseRow.status == "open").values(status="completed", updated_at=now)
+        )
+        if done.rowcount != 1:
+            raise ApiError(409, "CASE_COMPLETED", "이미 완료된 건입니다.")
+        audit.record(db, "case.complete", case_id, actor=actor, case_pk=pk)
         db.commit()
     except BaseException:
         db.rollback()

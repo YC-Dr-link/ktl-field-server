@@ -9,13 +9,14 @@ from sqlalchemy.orm import Session
 from app.api.auth import ClientOut, TesterList, TesterOut
 from app.api.deps import get_actor, get_category_lookup, get_event_broker
 from app.api.errors import not_found
-from app.api.schemas import AuditEntry, AuditLog, Case, ReopenRequest, ReviewQueue, Settings
+from app.api.schemas import AuditEntry, AuditLog, Case, ReopenRequest, ReviewQueue, Settings, SlotValuesPut
 from app.models import get_db, to_iso
 from app.models.auth import Client, Tester
 from app.services import audit
 from app.services import auth as auth_service
 from app.services import cases as case_service
 from app.services import settings as settings_service
+from app.services import slots as slot_service
 from app.services.cases import CategoryLookup, parse_case_id
 from app.services.events import EventBroker
 from app.services.review import review_queue
@@ -139,6 +140,29 @@ def reopen_case(
     events: EventBroker = Depends(get_event_broker),
 ) -> Case:
     return case_service.reopen_case(db, case_id, body.reason, lookup, actor=actor, events=events)
+
+
+@router.put(
+    "/cases/{case_id}/units/{unit_index}/items/{item_key}/values",
+    response_model=Case,
+    summary="사진 없는 칸에 값 넣기 (넣는 즉시 확정, 사유 필수 · 기본 \"사진 없음\")",
+    responses={
+        400: {"description": "사유 없음 · 칸에 없는 값 · 사진이 있는 칸"},
+        404: {"description": "없는 건 · 칸"},
+        409: {"description": "완료된 건"},
+    },
+)
+def put_slot_values(
+    case_id: str,
+    unit_index: int,
+    item_key: str,
+    body: SlotValuesPut,
+    db: Session = Depends(get_db),
+    lookup: CategoryLookup = Depends(get_category_lookup),
+    actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
+) -> Case:
+    return slot_service.put_slot_values(db, case_id, unit_index, item_key, body, lookup, actor=actor, events=events)
 
 
 @router.get("/settings", response_model=Settings, summary="설정 조회")
