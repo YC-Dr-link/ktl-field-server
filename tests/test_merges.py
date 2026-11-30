@@ -147,6 +147,18 @@ def test_files_and_merges_are_admin_only(env) -> None:
     assert mobile.get("/api/v1/merges/mg_1").status_code == 404
 
 
+def test_list_case_files(env) -> None:
+    """#43 (ktl-hub#22 C2): 건에 올린 파일 목록, 올린 순서대로."""
+    admin, _ = env
+    case_id = _new_case(admin)
+    assert admin.get(f"{ADMIN}/cases/{case_id}/files").json() == {"items": []}
+    first, second = _file(admin, case_id), _file(admin, case_id, data=FAKE_LOG + b"\n")
+    items = admin.get(f"{ADMIN}/cases/{case_id}/files").json()["items"]
+    assert [f["id"] for f in items] == [first, second]
+    assert set(items[0]) == {"id", "case_id", "name", "sha256", "detected"}
+    assert admin.get(f"{ADMIN}/cases/case_999/files").status_code == 404
+
+
 # ── 시계열 ───────────────────────────────────────────────────────
 
 
