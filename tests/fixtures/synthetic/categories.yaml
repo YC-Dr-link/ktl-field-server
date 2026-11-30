@@ -11,6 +11,14 @@ categories:
       - { key: plate,  label: "형식승인표",             reader: none,      required: true }
       - { key: prec_1, label: "정밀오차 1",             reader: flowmeter, required: true }
     export: [photo_first, cert.approval_no, prec_1.flow]
+  # 먼지 BAM 세트 흉내 (#39): 중간필름 공칭값은 사진 없이 사무실에서 넣는다. phone: false — 휴대폰 분류 목록 테스트를 안 바꾸게
+  - category: dust
+    label: 먼지
+    phone: false
+    items:
+      - { key: cert,     label: "필증",     reader: cert, required: true }
+      - { key: film_mid, label: "중간필름", reader: dust, required: true }
+    export: [photo_first, cert.approval_no, film_mid.nominal]
   - category: gas
     label: 가스
     phone: false
