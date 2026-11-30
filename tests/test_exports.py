@@ -16,8 +16,9 @@ from tests.test_photos import _new_case, _upload, env  # noqa: F401  (env는 fix
 
 ADMIN = "/api/admin/v1"
 COLUMNS = ["photo_first", "cert.approval_no", "prec_1.flow"]
+KO_COLUMNS = ["사진파일명(첫번째)", "형식승인번호", "정밀오차 1(L/min)"]  # 기본 머리글 (#41)
 EXPORT_KEYS = {"id", "case_id", "kind", "format", "status", "file_name", "preview", "skipped_unconfirmed"}
-FILE_NAME = re.compile(r"^26-000123-01_sampling_\d{8}-\d{6}\.(csv|txt)$")
+FILE_NAME = re.compile(r"^26-000123-01_시료채취(_\d+)?\.(csv|txt)$")
 
 # 가짜 판독 값 (실제 데이터 아님)
 CERT_VALUES = [{"key": "approval_no", "label": "승인번호", "value": "가짜-0001", "confidence": 0.95, "status": "auto"}]
@@ -87,11 +88,11 @@ def test_csv_cp949_confirmed_values_only_one_row_per_unit(env, tmp_path: Path) -
         [cert["stored_name"], "가짜-0001", "1.020"],  # 수정 후 확정(edited)한 값은 새 값
         [unit2["stored_name"], "", ""],  # 필증 사진 없음 · 유량은 자동 판독(미확정) → 빈 칸
     ]
-    assert body["preview"] == {"columns": COLUMNS, "rows": rows}
+    assert body["preview"] == {"columns": KO_COLUMNS, "rows": rows}
     assert body["skipped_unconfirmed"] == 2
 
     raw = _download(admin, body["id"])
-    expected = "photo_first,cert.approval_no,prec_1.flow\r\n" + "".join(",".join(r) + "\r\n" for r in rows)
+    expected = ",".join(KO_COLUMNS) + "\r\n" +"".join(",".join(r) + "\r\n" for r in rows)
     assert raw == expected.encode("cp949")
     assert admin.get(f"{ADMIN}/exports/{body['id']}").json() == body
 
@@ -101,10 +102,11 @@ def test_txt_utf8_is_tab_separated(env, tmp_path: Path) -> None:
     case_id, cert, unit2 = _two_unit_case(mobile, tmp_path)
     body = _export(admin, case_id, format="txt", encoding="utf-8").json()
     assert body["file_name"].endswith(".txt")
-    lines = _download(admin, body["id"]).decode("utf-8").split("\r\n")
-    assert lines[0].split("\t") == COLUMNS
-    assert lines[1].split("\t") == [cert["stored_name"], "가짜-0001", "1.020"]
-    assert lines[2].split("\t") == [unit2["stored_name"], "", ""]
+    raw = _download(admin, body["id"])
+    assert raw.startswith(b"\xef\xbb\xbf")  # utf-8은 BOM
+    lines = raw.decode("utf-8-sig").split("\r\n")  # txt는 머리글 없이 값 행부터 (Claydox 붙여넣기)
+    assert lines[0].split("\t") == [cert["stored_name"], "가짜-0001", "1.020"]
+    assert lines[1].split("\t") == [unit2["stored_name"], "", ""]
 
 
 def test_needs_check_and_unread_values_are_skipped(env, tmp_path: Path) -> None:

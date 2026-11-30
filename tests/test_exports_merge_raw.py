@@ -47,7 +47,7 @@ def test_merge_raw_csv_cp949_keeps_table_as_is(env, tmp_path: Path) -> None:
     body = res.json()
     assert body["kind"] == "merge_raw" and body["status"] == "done"
     assert body["skipped_unconfirmed"] == 0
-    assert body["file_name"].startswith("26-000200-01_gas_") and body["file_name"].endswith(".csv")
+    assert body["file_name"].startswith("26-000200-01_가스") and body["file_name"].endswith(".csv")
     assert body["preview"]["columns"] == done["table"]["columns"]
     assert len(body["preview"]["rows"]) == min(20, len(done["table"]["rows"]))
 
@@ -63,7 +63,7 @@ def test_merge_raw_txt_utf8_is_tab_separated(env) -> None:
     done = _done_merge(admin, case_id)
     body = _export(admin, case_id, merge_id=done["id"], format="txt", encoding="utf-8").json()
     assert body["file_name"].endswith(".txt")
-    assert _download(admin, body["id"]).decode("utf-8") == _expected(done["table"], "\t")
+    assert _download(admin, body["id"]).decode("utf-8-sig") == _expected(done["table"], "\t")
 
 
 def test_merge_raw_blank_and_number_cells(env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -112,7 +112,7 @@ def test_cp949_unencodable_column_names_reported() -> None:
     with pytest.raises(ApiError) as err:
         encode(table, "csv", "cp949")
     assert set(err.value.detail["fields"]) == {"columns.농도😀", "rows.2.농도😀"}
-    assert encode(table, "csv", "utf-8").decode("utf-8").startswith("code,농도😀\r\n")
+    assert encode(table, "csv", "utf-8").decode("utf-8-sig").startswith("code,농도😀\r\n")
 
 
 def test_duplicate_column_names_get_distinct_error_keys() -> None:
