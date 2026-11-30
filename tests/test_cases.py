@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 import re
+import uuid
 
 from alembic import command
 from alembic.config import Config
@@ -203,3 +204,65 @@ def test_build_units_uses_photo_slots() -> None:
     assert units[1].items[0].status == "needs_check"
     assert units[0].items[1].required is False
     assert compute_progress(units).model_dump() == {"total": 4, "confirmed": 1, "needs_check": 1}
+
+
+# ── #43 (ktl-hub#22 C2): 관리 /categories · 기기 대수 ─────────────────
+
+
+def test_admin_categories_include_non_phone(clients: tuple[TestClient, TestClient]) -> None:
+    _, admin = clients
+    res = admin.get("/api/admin/v1/categories")
+    assert res.status_code == 200
+    assert [c["category"] for c in res.json()["items"]] == ["sampling", "gas", "radon"]  # 관리 화면은 가스 · 라돈도
+
+
+FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"synthetic-test-image" * 50  # 가짜 JPEG (SOI 마커 + 임의 바이트)
+
+
+def _photo(client: TestClient, case_id: str, unit_index: int) -> dict:
+    res = client.post(
+        f"/api/v1/cases/{case_id}/photos",
+        files={"file": ("a.jpg", FAKE_JPEG, "image/jpeg")},
+        data={"unit_index": str(unit_index), "item_key": "plate", "client_upload_id": str(uuid.uuid4())},
+    )
+    assert res.status_code == 202, res.text
+    return res.json()
+
+
+def test_patch_unit_count_grows_and_shrinks(clients: tuple[TestClient, TestClient]) -> None:
+    mobile, admin = clients
+    case_id = mobile.post("/api/v1/cases", json={**NEW_CASE, "unit_count": 1}).json()["id"]
+
+    res = mobile.patch(f"/api/v1/cases/{case_id}", json={"unit_count": 2})
+    assert res.status_code == 200, res.text
+    assert res.json()["unit_count"] == 2 and [u["index"] for u in res.json()["units"]] == [1, 2]
+    assert res.json()["progress"]["total"] == 6
+
+    res = admin.patch(f"/api/admin/v1/cases/{case_id}", json={"unit_count": 1})  # 관리 화면에서도
+    assert res.status_code == 200 and res.json()["unit_count"] == 1
+
+    log = admin.get("/api/admin/v1/audit", params={"case_id": case_id}).json()
+    changes = [e["detail"] for e in log["items"] if e["action"] == "case.unit_count"]
+    assert {"from": 1, "to": 2} in changes and {"from": 2, "to": 1} in changes
+
+
+def test_patch_unit_count_keeps_units_with_photos(clients: tuple[TestClient, TestClient]) -> None:
+    mobile, _ = clients
+    case_id = mobile.post("/api/v1/cases", json=NEW_CASE).json()["id"]
+    _photo(mobile, case_id, 2)
+
+    res = mobile.patch(f"/api/v1/cases/{case_id}", json={"unit_count": 1})
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "VALIDATION"
+    assert "unit_count" in res.json()["error"]["detail"]["fields"]
+    assert mobile.get(f"/api/v1/cases/{case_id}").json()["unit_count"] == 2  # 그대로
+
+    assert mobile.patch(f"/api/v1/cases/{case_id}", json={"unit_count": 3}).status_code == 200  # 늘리기는 됨
+
+
+@pytest.mark.parametrize("body", [{"unit_count": 0}, {"unit_count": 51}, {}])
+def test_patch_unit_count_validation(clients: tuple[TestClient, TestClient], body: dict) -> None:
+    mobile, _ = clients
+    case_id = mobile.post("/api/v1/cases", json=NEW_CASE).json()["id"]
+    assert mobile.patch(f"/api/v1/cases/{case_id}", json=body).status_code == 400
+    assert mobile.patch("/api/v1/cases/case_999", json={"unit_count": 1}).status_code == 404

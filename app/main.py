@@ -10,7 +10,9 @@ import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.types import Scope
 from starlette.responses import Response
 import uvicorn
 
@@ -26,6 +28,22 @@ from app.worker.merges import MergeRunner
 from app.worker.selector import DEFAULT_LOADER
 
 logger = logging.getLogger(__name__)
+
+
+class SpaStaticFiles(StaticFiles):
+    """화면 주소(`/cases/…`, `/pair?code=`)로 바로 들어와도 index.html을 준다 (#43).
+    API 경로와 확장자가 있는 파일(없는 .js 등)은 그대로 404."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            url_path = path.replace("\\", "/")  # Windows에서는 get_path가 \로 바꿔 준다
+            if exc.status_code != 404 or url_path.startswith("api/") or "." in url_path.rsplit("/", 1)[-1]:
+                raise
+            return await super().get_response("index.html", scope)
+
+
 # 종료 신호 없이 should_exit만 세운 경우에도 열린 SSE가 종료를 무한정 붙잡지 않게 하는 상한
 SHUTDOWN_GRACE_SECONDS = 5
 
@@ -113,7 +131,7 @@ def create_admin_app(
 
     admin_static = cfg.static_dir / "admin"
     if admin_static.is_dir():
-        admin.mount("/", StaticFiles(directory=str(admin_static), html=True), name="admin-static")
+        admin.mount("/", SpaStaticFiles(directory=str(admin_static), html=True), name="admin-static")
     return admin
 
 
@@ -175,7 +193,7 @@ def create_mobile_app(
 
     mobile_static = cfg.static_dir / "mobile"
     if mobile_static.is_dir():
-        mobile.mount("/", StaticFiles(directory=str(mobile_static), html=True), name="mobile-static")
+        mobile.mount("/", SpaStaticFiles(directory=str(mobile_static), html=True), name="mobile-static")
     return mobile
 
 

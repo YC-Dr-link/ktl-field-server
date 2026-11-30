@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, Request, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_actor, get_category_lookup, get_settings
-from app.api.schemas import DataFile, Merge, MergeCreate, Series
+from app.api.schemas import DataFile, DataFileList, Merge, MergeCreate, Series
 from app.models import ServerSettings, get_db
 from app.services import merges as merge_service
 from app.services.auth import parse_id
@@ -45,6 +45,11 @@ def upload_file(
         actor=actor,
         loader=_loader(request),
     )
+
+
+@router.get("/cases/{case_id}/files", response_model=DataFileList, summary="건의 가스·라돈 파일 목록 (ktl-hub#22 C2)")
+def list_files(case_id: str, db: Session = Depends(get_db)) -> DataFileList:
+    return DataFileList(items=merge_service.list_files(db, case_id))
 
 
 @router.get("/files/{file_id}/series", response_model=Series, summary="그래프용 시계열 (B-4 series())")

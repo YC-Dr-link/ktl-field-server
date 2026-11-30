@@ -94,6 +94,15 @@ def _open_case_with_selector(db: Session, case_id: str, lookup: CategoryLookup) 
     return case, selector
 
 
+def list_files(db: Session, case_id: str) -> list[DataFile]:
+    """건에 올린 로거 파일, 올린 순서대로."""
+    pk = parse_case_id(case_id)
+    if db.get(CaseRow, pk) is None:
+        raise not_found("접수 건을 찾을 수 없습니다.")
+    rows = db.scalars(select(DataFileRow).where(DataFileRow.case_id == pk).order_by(DataFileRow.id))
+    return [to_data_file(row) for row in rows]
+
+
 def _get_file(db: Session, file_id: str) -> DataFileRow:
     pk = parse_id(file_id, FILE_ID_PREFIX)
     row = db.get(DataFileRow, pk) if pk is not None else None

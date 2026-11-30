@@ -64,7 +64,7 @@ def test_mobile_and_admin_docs_open(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         openapi_res = admin_client.get("/openapi.json", headers={"Host": "127.0.0.1:8766"})
         assert openapi_res.status_code == 200
         assert "/api/admin/v1/health" in openapi_res.json()["paths"]
-        assert "/api/admin/v1/categories" not in openapi_res.json()["paths"]
+        assert "/api/admin/v1/categories" in openapi_res.json()["paths"]  # #43: 관리 화면도 분류를 읽는다
 
         health_res = admin_client.get("/api/admin/v1/health", headers={"Host": "127.0.0.1:8766"})
         assert health_res.status_code == 200
@@ -107,3 +107,28 @@ def test_sqlite_wal_and_alembic_migration(tmp_path: Path, monkeypatch: pytest.Mo
         ).scalar()
         assert tables == "system_settings"
     test_engine.dispose()
+
+
+def test_spa_fallback_serves_index_for_screen_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#43: 화면 주소로 바로 들어와도 index.html, API · 없는 파일은 그대로 404."""
+    for name in ("mobile", "admin"):
+        (tmp_path / "static" / name / "assets").mkdir(parents=True)
+        (tmp_path / "static" / name / "index.html").write_text(f"<div>{name}</div>", encoding="utf-8")
+        (tmp_path / "static" / name / "assets" / "app.js").write_text("// js", encoding="utf-8")
+    monkeypatch.setenv("KTL_ADMIN_SIDECAR", "0")
+    monkeypatch.setenv("KTL_STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setenv("KTL_DATABASE_URL", f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    monkeypatch.setenv("KTL_STATIC_DIR", str(tmp_path / "static"))
+    settings = load_settings()
+
+    with TestClient(create_mobile_app(settings)) as mobile:
+        assert mobile.get("/").text == "<div>mobile</div>"
+        assert mobile.get("/cases/case_12").text == "<div>mobile</div>"
+        assert mobile.get("/pair?code=123456").text == "<div>mobile</div>"
+        assert mobile.get("/assets/app.js").text == "// js"
+        assert mobile.get("/assets/missing.js").status_code == 404
+        assert mobile.get("/api/v1/nothing-here").status_code == 404
+    admin_headers = {"Host": "127.0.0.1:8766"}
+    with TestClient(create_admin_app(settings), client=("127.0.0.1", 50000), headers=admin_headers) as admin:
+        assert admin.get("/review/case_3").text == "<div>admin</div>"
+        assert admin.get("/api/admin/v1/nothing-here").status_code == 404

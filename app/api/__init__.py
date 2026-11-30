@@ -26,6 +26,7 @@ for _router in (categories_router, cases_router, photos_router, events_router):
 
 # 02-API명세.md §2.5: 휴대폰 API의 /cases, /photos, /events는 관리 API에서도 같은 경로로 사용 가능
 admin_api_router = APIRouter(prefix="/api/admin/v1")
+admin_api_router.include_router(categories_router)  # #43: 관리 화면 분류 이름 · 항목
 admin_api_router.include_router(cases_router)
 admin_api_router.include_router(photos_router)
 admin_api_router.include_router(events_router)
