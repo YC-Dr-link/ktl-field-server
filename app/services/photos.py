@@ -16,7 +16,7 @@ from app.api.schemas import Photo
 from app.models import Case as CaseRow
 from app.models import local_now, to_iso
 from app.models.photos import Photo as PhotoRow
-from app.services import audit, storage
+from app.services import audit, storage, taken
 from app.services.cases import CategoryLookup, format_case_id, format_photo_id, parse_case_id
 from app.services.events import PHOTO_STATUS, EventBroker, photo_status_data
 
@@ -43,6 +43,9 @@ def to_photo(row: PhotoRow) -> Photo:
         warnings=list(row.warnings or []),  # type: ignore[arg-type]
         error=row.error,
         read_ms=row.read_ms,
+        original_name=row.original_name,
+        taken_at=to_iso(row.taken_at) if row.taken_at else None,
+        taken_at_kind=row.taken_at_kind,  # type: ignore[arg-type]
     )
 
 
@@ -93,6 +96,7 @@ def upload_photo(
     client_upload_id: str,
     file: BinaryIO,
     actor: str,
+    origin: tuple[str | None, str | None, str | None] = (None, None, None),
     read_queue: ReadQueue | None = None,
     events: EventBroker | None = None,
 ) -> Photo:
@@ -116,6 +120,7 @@ def upload_photo(
         fields["item_key"] = "이 분류에 없는 촬영 항목입니다."
     if fields:
         raise validation_error(fields)
+    original_name, phone_time, phone_kind = taken.parse_origin(*origin)
 
     now = local_now()
     try:
@@ -126,6 +131,7 @@ def upload_photo(
         raise ApiError(413, "FILE_TOO_LARGE", storage.TOO_LARGE_MESSAGE) from None
     except storage.NotAnImage:
         raise validation_error({"file": "사진 파일(JPEG 등)이 아닙니다."}) from None
+    taken_at, taken_at_kind = taken.resolve(storage_dir / stored.rel_path, original_name, phone_time, phone_kind, now)
 
     try:
         # 같은 칸의 이전 사진은 다시 찍기로 deleted (원본 파일은 그대로 둔다)
@@ -154,6 +160,9 @@ def upload_photo(
             uploaded_at=now,
             values=[],
             warnings=[],
+            original_name=original_name,
+            taken_at=taken_at,
+            taken_at_kind=taken_at_kind,
         )
         db.add(row)
         # 원본을 쓰는 동안 건이 완료됐을 수 있다 — 같은 트랜잭션에서 open일 때만 갱신해 다시 확인

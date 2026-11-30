@@ -41,6 +41,10 @@ class Photo(Base):
     read_ms: Mapped[int | None] = mapped_column(Integer)
     deleted_at: Mapped[datetime | None] = mapped_column(_TS)
     deleted_reason: Mapped[str | None] = mapped_column(String(200))
+    # 원래 파일명 · 촬영 시각 (#40). 예전 사진은 비어 있다 (내보내기는 저장 파일명으로 대체)
+    original_name: Mapped[str | None] = mapped_column(String(255))
+    taken_at: Mapped[datetime | None] = mapped_column(_TS)
+    taken_at_kind: Mapped[str | None] = mapped_column(String(16))  # exif · filename · shot · file · upload
 
 
 class ValueEdit(Base):

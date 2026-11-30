@@ -104,6 +104,7 @@ def test_upload_returns_202_queued_with_contract_shape(env) -> None:
     assert set(body) == {
         "id", "case_id", "unit_index", "item_key", "reader", "status", "sha256", "stored_name",
         "uploaded_by", "uploaded_at", "values", "warnings", "error", "read_ms",
+        "original_name", "taken_at", "taken_at_kind",
     }
     assert re.fullmatch(r"ph_\d+", body["id"])
     assert body["case_id"] == case_id

@@ -5,7 +5,8 @@ photo_values (사진 업무: 시료채취 · 먼지)
 - `항목.칸`(예: `prec_1.flow`) = 그 기기 · 그 항목의 현재 사진(다시 찍기로 지운 사진 제외)에서 읽은 칸 값.
   확정된 값(confirmed · edited)만 쓰고, 나머지 칸은 비워 둔 뒤 `skipped_unconfirmed`로 센다.
   사진 없이 직접 넣은 값(#39)이 있으면 그 값을 먼저 쓴다 (나중에 올라온 사진 값보다 우선).
-- `photo_first` = 그 기기 첫 사진의 저장 파일명 (값이 아니므로 확정과 상관없이 쓴다).
+- `photo_first` = 그 기기 사진 중 촬영 시각이 가장 이른 것의 `yyyymmddhhmmss` (#40, 값이 아니므로 확정과 상관없이).
+  촬영 시각 근거가 받은 시각뿐이면 원래 파일명, 그것도 없으면 저장 파일명 (`taken.first_photo_label`).
 
 merge_raw (가스 · 라돈: categories.yaml `export: [merge_raw]`)
 - `merge_id`로 고른 이 건의 끝난 병합 결과 표를 xlsm RAW 시트에 붙이는 배치 그대로 쓴다 (칼럼 · 행 순서 그대로).
@@ -42,6 +43,7 @@ from app.services.cases import CategoryLookup, ManualMap, format_case_id, manual
 from app.services.events import EXPORT_DONE, EventBroker
 from app.services.merges import merge_raw_table
 from app.services.settings import read_settings
+from app.services.taken import first_photo_label
 from app.services.values import CONFIRMED
 from app.services.watermark import UNREADABLE, watermarked_jpeg
 
@@ -119,10 +121,16 @@ def build_photo_table(
 ) -> Table:
     """기기마다 한 행. `photos`는 다시 찍기로 지우지 않은 사진, id 오름차순. `manual`은 사진 없이 넣은 값."""
     current: dict[tuple[int, str], PhotoRow] = {}
-    first_name: dict[int, str] = {}
-    for photo in photos:  # id 오름차순 — 칸마다 마지막 사진이 남고, 기기마다 처음 사진 이름이 남는다
+    first: dict[int, PhotoRow] = {}
+    for photo in photos:  # id 오름차순 — 칸마다 마지막 사진이 남는다
         current[(photo.unit_index, photo.item_key)] = photo
-        first_name.setdefault(photo.unit_index, photo.stored_name)
+        earliest = first.get(photo.unit_index)
+        # 촬영 시각이 같으면 먼저 올린 사진. 예전 사진(시각 없음)은 받은 시각으로 비교
+        if earliest is None or (photo.taken_at or photo.uploaded_at) < (earliest.taken_at or earliest.uploaded_at):
+            first[photo.unit_index] = photo
+    first_name = {
+        unit: first_photo_label(p.original_name, p.taken_at, p.taken_at_kind, p.stored_name) for unit, p in first.items()
+    }
 
     columns = _parse_spec(export_spec)
     rows: list[list[str]] = []
@@ -133,7 +141,7 @@ def build_photo_table(
             if column is None:
                 row.append("")
             elif column == ("", ""):
-                # TODO(확인 필요): "첫 사진" = 그 기기에서 가장 먼저 올린 사진(지금) vs 촬영 항목 순서상 첫 칸 사진
+                # TODO(확인 필요): "첫 사진" = 촬영 시각이 가장 이른 사진(지금) vs 촬영 항목 순서상 첫 칸 사진 (질문지 B-3)
                 row.append(first_name.get(unit, ""))
             else:
                 typed = next((v for v in (manual or {}).get((unit, column[0]), []) if v.get("key") == column[1]), None)
