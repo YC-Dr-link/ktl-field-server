@@ -3,6 +3,8 @@
 - 값을 바꾸면 reason 필수 (없으면 400). 바꾼 값마다 이력(이전 값 · 새 값 · 사유 · 수정자 · 시각)을 남긴다.
 - confirm: true면 보낸 값 전부 confirmed (바뀐 값은 edited). needs_check 값을 보내지 않고 확정하면 400.
 - 이미 확정된 값을 다시 확정하거나 고치면 409 ALREADY_CONFIRMED. 완료된 건의 사진은 409 CASE_COMPLETED.
+- 단, 관리 화면(`allow_reedit`)은 열린 건(다시 연 건 포함)의 확정 값을 사유와 함께 고칠 수 있다 (#39):
+  고친 값은 `edited`로 다시 확정, 이력 + 감사 로그 `value.reedit`(이전 값 · 새 값 · 사유 · 이전 상태 · 이전 확정자).
 """
 from __future__ import annotations
 
@@ -60,7 +62,13 @@ def _was_edited(db: Session, photo_pk: int, key: str) -> bool:
 
 
 def patch_values(
-    db: Session, photo_id: str, body: ValuesPatch, *, actor: str, events: EventBroker | None = None
+    db: Session,
+    photo_id: str,
+    body: ValuesPatch,
+    *,
+    actor: str,
+    events: EventBroker | None = None,
+    allow_reedit: bool = False,
 ) -> Photo:
     photo_pk = parse_photo_id(photo_id)
     if len(body.values) > MAX_VALUES:
@@ -69,7 +77,7 @@ def patch_values(
         photo = _lock_photo(db, photo_pk)
         case = db.get(CaseRow, photo.case_id, populate_existing=True)
         if case is None or case.status != "open":
-            raise ApiError(409, "CASE_COMPLETED", "완료된 건의 값은 수정할 수 없습니다.")
+            raise ApiError(409, "CASE_COMPLETED", "완료된 건입니다. 건을 다시 열면 고칠 수 있어요.")
         if photo.status != "done":
             # TODO(확인 필요): 판독 실패(failed) 사진에 값을 손으로 넣는 흐름 — 계약에 없어 지금은 판독이 끝난 사진만
             raise validation_error({"photo": "판독이 끝난 사진만 값을 수정·확정할 수 있습니다."})
@@ -109,7 +117,8 @@ def patch_values(
                 fields[f"{where}.reason"] = "값을 바꾸면 사유를 적어야 합니다."
             elif change.reason is not None and (problem := text_problem(change.reason)):
                 fields[f"{where}.reason"] = problem
-            if old.get("status") in CONFIRMED and (changed or body.confirm):
+            reedit = allow_reedit and changed  # 값을 안 바꾼 재확정은 두 번 누름이라 그대로 409
+            if old.get("status") in CONFIRMED and (changed or body.confirm) and not reedit:
                 already.append(change.key)
             targets.append((found[0], change))
         if body.confirm:
@@ -119,15 +128,15 @@ def patch_values(
         if fields:
             raise validation_error(fields)
         if already:
-            raise ApiError(
-                409, "ALREADY_CONFIRMED", "이미 확정된 값입니다. 관리자에게 문의하세요.", {"keys": already}
-            )
+            hint = "고치려면 새 값과 사유를 적어 주세요." if allow_reedit else "사무실 화면에서 사유를 적어 고칠 수 있어요."
+            raise ApiError(409, "ALREADY_CONFIRMED", f"이미 확정된 값입니다. {hint}", {"keys": already})
 
         now = local_now()
         dirty = False
         for pos, change in targets:
             value = stored[pos]
             changed = change.value != value.get("value")
+            was_confirmed = value.get("status") in CONFIRMED
             if changed:
                 db.add(
                     ValueEdit(
@@ -141,14 +150,17 @@ def patch_values(
                         edited_at=now,
                     )
                 )
+                detail = {"key": change.key, "old": str(value.get("value") or ""), "new": change.value,
+                          "reason": (change.reason or "").strip()}
+                if was_confirmed:
+                    detail |= {"prev_status": value.get("status"), "prev_confirmed_by": value.get("confirmed_by")}
                 audit.record(
-                    db, "value.edit", photo_id, actor=actor, case_pk=photo.case_id,
-                    detail={"key": change.key, "old": str(value.get("value") or ""), "new": change.value,
-                            "reason": (change.reason or "").strip()},
+                    db, "value.reedit" if was_confirmed else "value.edit", photo_id, actor=actor,
+                    case_pk=photo.case_id, detail=detail,
                 )
                 value["value"] = change.value
                 dirty = True
-            if body.confirm:
+            if body.confirm or (changed and was_confirmed):  # 확정 값을 고치면 바로 다시 확정
                 edited = changed or _was_edited(db, photo.id, change.key)
                 value["status"] = "edited" if edited else "confirmed"
                 value["confirmed_by"] = actor
