@@ -20,7 +20,7 @@ EXPORT_KEYS = {"id", "case_id", "kind", "format", "status", "file_name", "previe
 FILE_NAME = re.compile(r"^26-000123-01_sampling_\d{8}-\d{6}\.(csv|txt)$")
 
 # 가짜 판독 값 (실제 데이터 아님)
-CERT_VALUES = [{"key": "approval_no", "label": "승인번호", "value": "가짜-0001", "confidence": 0.95, "status": "auto"}]
+CERT_VALUES = [{"key": "approval_no", "label": "승인번호", "value": "FAKE-0001-1", "confidence": 0.95, "status": "auto"}]
 FLOW_VALUES = [
     {"key": "flow", "label": "유량", "value": "1.002", "unit": "L/min", "confidence": 0.93, "status": "auto"},
     {"key": "reading_no", "label": "측정 번호", "value": "01 of 003", "confidence": 0.71, "status": "needs_check"},
@@ -61,7 +61,7 @@ def _two_unit_case(mobile: TestClient, tmp_path: Path) -> tuple[str, dict, dict]
     """기기 1: 필증 확정 · 유량 수정 후 확정 / 기기 2: 유량 자동 판독만 (미확정). → (case_id, 기기1 필증, 기기2 유량)"""
     case_id = _new_case(mobile)
     cert = _photo(mobile, tmp_path, case_id, 1, "cert", CERT_VALUES)
-    _confirm(mobile, cert["id"], [{"key": "approval_no", "value": "가짜-0001"}])
+    _confirm(mobile, cert["id"], [{"key": "approval_no", "value": "FAKE-0001-1"}])
     flow = _photo(mobile, tmp_path, case_id, 1, "prec_1", FLOW_VALUES)
     _confirm(
         mobile,
@@ -84,7 +84,7 @@ def test_csv_cp949_confirmed_values_only_one_row_per_unit(env, tmp_path: Path) -
     assert (body["kind"], body["format"], body["status"]) == ("photo_values", "csv", "done")
     assert FILE_NAME.match(body["file_name"])
     rows = [
-        [cert["stored_name"], "가짜-0001", "1.020"],  # 수정 후 확정(edited)한 값은 새 값
+        [cert["stored_name"], "FAKE-0001-1", "1.020"],  # 수정 후 확정(edited)한 값은 새 값
         [unit2["stored_name"], "", ""],  # 필증 사진 없음 · 유량은 자동 판독(미확정) → 빈 칸
     ]
     assert body["preview"] == {"columns": COLUMNS, "rows": rows}
@@ -103,7 +103,7 @@ def test_txt_utf8_is_tab_separated(env, tmp_path: Path) -> None:
     assert body["file_name"].endswith(".txt")
     lines = _download(admin, body["id"]).decode("utf-8").split("\r\n")
     assert lines[0].split("\t") == COLUMNS
-    assert lines[1].split("\t") == [cert["stored_name"], "가짜-0001", "1.020"]
+    assert lines[1].split("\t") == [cert["stored_name"], "FAKE-0001-1", "1.020"]
     assert lines[2].split("\t") == [unit2["stored_name"], "", ""]
 
 

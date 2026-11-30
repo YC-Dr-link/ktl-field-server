@@ -80,7 +80,7 @@ def test_photoless_slot_value_completes_case_and_csv(env, tmp_path: Path) -> Non
     ).json()["id"]
     cert = _upload(admin, case_id, item_key="cert", prefix=ADMIN).json()
     _set_read(tmp_path, cert["id"], CERT_VALUES)
-    assert _patch(admin, cert["id"], [{"key": "approval_no", "value": "가짜-0001"}], prefix=ADMIN).status_code == 200
+    assert _patch(admin, cert["id"], [{"key": "approval_no", "value": "FAKE-0001-1"}], prefix=ADMIN).status_code == 200
 
     blocked = admin.post(f"{ADMIN}/cases/{case_id}/complete")
     assert blocked.status_code == 409
@@ -117,7 +117,7 @@ def test_photoless_slot_value_completes_case_and_csv(env, tmp_path: Path) -> Non
 
     done = admin.post(f"{ADMIN}/cases/{case_id}/complete")
     assert done.status_code == 200, done.text
-    assert _csv_row(admin, case_id)[1:] == ["가짜-0001", "1.234"]
+    assert _csv_row(admin, case_id)[1:] == ["FAKE-0001-1", "1.234"]
     again = admin.put(url, json={"values": [{"key": "nominal", "value": "2.0"}]})
     assert again.status_code == 409
     assert again.json()["error"]["code"] == "CASE_COMPLETED"

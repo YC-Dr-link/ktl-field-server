@@ -49,7 +49,8 @@ def test_categories_returns_phone_categories(clients: tuple[TestClient, TestClie
     sampling = items[0]
     assert set(sampling) == {"category", "label", "options", "items", "export"}
     assert sampling["options"][0] == {"key": "flowmeter_type", "label": "기준 유량계", "choices": ["defender", "alicat"]}
-    assert sampling["items"][1] == {"key": "plate", "label": "형식승인표", "reader": "none", "required": True}
+    assert sampling["items"][1] == {"key": "plate", "label": "형식승인표", "reader": "none", "required": True, "rules": {}}
+    assert sampling["items"][2]["rules"] == {"flow": {"type": "number", "min": 0.1, "max": 30}}  # 칸별 규칙 (#42)
     assert sampling["export"] == ["photo_first", "cert.approval_no", "prec_1.flow"]
 
 
