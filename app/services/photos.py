@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 import re
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 import uuid
 
 from sqlalchemy import select, update
@@ -18,6 +18,10 @@ from app.models import local_now, to_iso
 from app.models.photos import Photo as PhotoRow
 from app.services import audit, storage
 from app.services.cases import CategoryLookup, format_case_id, format_photo_id, parse_case_id
+from app.services.events import PHOTO_STATUS, EventBroker, photo_status_data
+
+if TYPE_CHECKING:
+    from app.worker import ReadQueue
 
 RETAKE_REASON = "다시 찍기"  # 02 §2.3: 같은 칸에 새 사진을 올리면 이전 사진은 deleted(사유 "다시 찍기")
 _SAFE_KEY = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -89,6 +93,8 @@ def upload_photo(
     client_upload_id: str,
     file: BinaryIO,
     actor: str,
+    read_queue: ReadQueue | None = None,
+    events: EventBroker | None = None,
 ) -> Photo:
     upload_id = normalize_upload_id(client_upload_id)
     case_pk = parse_case_id(case_id)
@@ -174,6 +180,12 @@ def upload_photo(
         db.rollback()
         storage.remove_original(storage_dir, stored.rel_path)
         raise
-    # TODO(#5): 판독 작업 큐(ReadQueue.submit)에 넣는 것은 #5 병합 후 여기서 연결한다.
-    #   그때 reader: none은 바로 done으로, 판독 결과 저장은 status가 deleted가 아닐 때만 (다시 찍기로 지워진 사진을 되살리지 않게)
-    return to_photo(row)
+    photo = to_photo(row)
+    if events is not None:
+        events.publish(PHOTO_STATUS, photo_status_data(photo.id, photo.case_id, unit_index, item_key, "queued"))
+    if read_queue is not None:
+        # 커밋한 뒤에 넣는다 — 판독 결과 저장이 아직 없는 행을 찾지 않게. reader: none은 여기서 바로 done
+        from app.services.reading import photo_job
+
+        read_queue.submit(photo_job(db, row, storage_dir, category_lookup))
+    return photo

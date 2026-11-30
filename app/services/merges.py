@@ -27,6 +27,7 @@ from app.models.data import Merge as MergeRow
 from app.services import audit, storage
 from app.services.auth import parse_id
 from app.services.cases import CategoryLookup, format_case_id, parse_case_id
+from app.services.events import MERGE_STATUS, EventBroker
 from app.worker.selector import (
     DEFAULT_LOADER,
     DETECT_TIMEOUT_S,
@@ -263,7 +264,12 @@ def _selector_options(options: Mapping[str, Any], paths_by_id: Mapping[str, str]
 
 
 def run_merge(
-    session_factory: sessionmaker[Session], storage_dir: Path, merge_pk: int, *, loader: str = DEFAULT_LOADER
+    session_factory: sessionmaker[Session],
+    storage_dir: Path,
+    merge_pk: int,
+    *,
+    loader: str = DEFAULT_LOADER,
+    events: EventBroker | None = None,
 ) -> None:
     """작업 실행기 스레드에서 부른다: queued → running → done / failed. 어떤 경우에도 예외를 밖으로 내지 않는다."""
     with session_factory() as db:
@@ -290,13 +296,15 @@ def run_merge(
         logger.exception("병합 실행 중 서버 오류 (mg_%s)", merge_pk)
         result["error"] = "병합 중 서버 오류가 발생했습니다."
     result["finished_at"] = local_now()
+    saved = False
     for attempt in range(1, _FINISH_ATTEMPTS + 1):
         try:
             with session_factory() as db:
                 finished = db.execute(
                     update(MergeRow).where(MergeRow.id == merge_pk, MergeRow.status == "running").values(**result)
                 )
-                if finished.rowcount == 1:
+                saved = finished.rowcount == 1
+                if saved:
                     audit.record(
                         db, f"merge.{result['status']}", format_merge_id(merge_pk), actor=audit.SYSTEM_ACTOR,
                         case_pk=case_pk, detail={"error": result["error"]},
@@ -308,7 +316,11 @@ def run_merge(
                 logger.exception("병합 결과를 저장하지 못했습니다 (mg_%s) — 다음 시작 때 failed로 정리됩니다.", merge_pk)
                 return
             time.sleep(1.0)
-    # TODO(#6): SSE `merge.status` { id, case_id, status } 알림은 #6 병합 후 여기서 보낸다
+    if saved and events is not None:
+        events.publish(
+            MERGE_STATUS,
+            {"id": format_merge_id(merge_pk), "case_id": format_case_id(case_pk), "status": result["status"]},
+        )
 
 
 def fail_unfinished_merges(session_factory: sessionmaker[Session]) -> int:

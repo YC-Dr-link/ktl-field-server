@@ -27,6 +27,25 @@ NEW_CASE = {"receipt_no": "26-000123-01", "category": "sampling", "unit_count": 
 FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"synthetic-test-image" * 50
 
 
+class HeldQueue:
+    """테스트용 판독 큐: 넣은 작업을 모아 두기만 한다 (실제 판독이 상태 단언과 경합하지 않게, #36)."""
+
+    def __init__(self) -> None:
+        self.jobs: list = []
+
+    def subscribe(self, listener) -> None:  # noqa: ANN001
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def submit(self, job) -> None:  # noqa: ANN001
+        self.jobs.append(job)
+
+
 @pytest.fixture()
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, TestClient, Path]]:
     storage_dir = tmp_path / "storage"
@@ -37,8 +56,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestC
     command.upgrade(Config(str(BASE_DIR / "alembic.ini")), "head")
 
     settings = load_settings()
-    with TestClient(create_mobile_app(settings)) as mobile, TestClient(
-        create_admin_app(settings), client=("127.0.0.1", 50000), headers=ADMIN_HEADERS
+    held = HeldQueue()
+    with TestClient(create_mobile_app(settings, read_queue=held)) as mobile, TestClient(  # type: ignore[arg-type]
+        create_admin_app(settings, read_queue=held), client=("127.0.0.1", 50000), headers=ADMIN_HEADERS  # type: ignore[arg-type]
     ) as admin:
         code = admin.post("/api/admin/v1/pair-codes").json()["code"]
         mobile.post("/api/v1/clients/pair", json={"pair_code": code, "device_name": "테스트폰"})

@@ -18,9 +18,10 @@ from app.api import admin_api_router, mobile_api_router
 from app.api.errors import register_error_handlers
 from app.api.upload_limit import UploadSizeLimit
 from app.models import LOOPBACK_HOSTS, ServerSettings, create_session_factory, load_settings
-from app.modules import load_categories, reader_names
+from app.modules import find_category, load_categories, reader_names
 from app.services import ensure_storage_dirs
 from app.services.events import EventBroker, install_uvicorn_exit_hook, read_event_listener
+from app.services.reading import resubmit_pending, saving_listener
 from app.worker import ReadQueue
 from app.worker.merges import MergeRunner
 from app.worker.selector import DEFAULT_LOADER
@@ -78,6 +79,22 @@ def create_read_queue() -> ReadQueue:
     return ReadQueue(preload=preload)
 
 
+def start_read_queue(cfg: ServerSettings, read_queue: ReadQueue, events: EventBroker) -> None:
+    """판독 결과 DB 저장 → SSE를 잇고 큐를 띄운 뒤, 이전 실행에서 끝나지 못한 사진을 다시 넣는다."""
+    session_factory = create_session_factory(cfg.database_url)
+    read_queue.subscribe(saving_listener(session_factory, read_event_listener(events)))
+    read_queue.start()
+    try:
+        count = resubmit_pending(
+            session_factory, cfg.storage_dir, lambda name: find_category(name, cfg.categories_path), read_queue
+        )
+    except Exception:  # noqa: BLE001 - DB 준비 전(alembic upgrade 전) 등. 서버는 띄우고 다시 넣기만 건너뛴다
+        logger.exception("판독을 끝내지 못한 사진을 다시 넣지 못했습니다")
+        return
+    if count:
+        logger.warning("판독을 끝내지 못한 사진 %d장을 다시 판독합니다 (서버 재시작).", count)
+
+
 def create_admin_app(
     settings: ServerSettings | None = None, read_queue: ReadQueue | None = None, events: EventBroker | None = None
 ) -> FastAPI:
@@ -103,7 +120,7 @@ def create_admin_app(
     _configure_state(admin, cfg, default_actor="admin", phone_only=False, events=events)
     # 가스·라돈 선별/병합 (REQ-B1-09) — 관리 API에만 있다
     admin.state.selector_loader = DEFAULT_LOADER
-    admin.state.merge_runner = MergeRunner(admin.state.session_factory, cfg.storage_dir)
+    admin.state.merge_runner = MergeRunner(admin.state.session_factory, cfg.storage_dir, admin.state.event_broker)
     register_error_handlers(admin)
     admin.state.read_queue = read_queue
     # 나중에 넣은 미들웨어가 바깥 — 루프백 검사가 먼저, 그다음 사진 본문 크기 제한
@@ -131,11 +148,11 @@ def create_mobile_app(
 
         owned_queue = read_queue is None
         active_queue = read_queue or create_read_queue()
-        if owned_queue:
-            # TODO(#4): 판독 결과 DB 저장 리스너를 이것보다 먼저 subscribe 한다 (read_event_listener 설명 참고)
-            active_queue.subscribe(read_event_listener(broker))
         _app.state.read_queue = active_queue
-        active_queue.start()
+        if owned_queue:
+            start_read_queue(cfg, active_queue, broker)
+        else:
+            active_queue.start()  # 준 쪽(serve_both)이 이미 띄웠으면 아무것도 안 한다
 
         admin_server: uvicorn.Server | None = None
         admin_task: asyncio.Task[None] | None = None
@@ -192,9 +209,7 @@ async def serve_both(settings: ServerSettings | None = None) -> None:
 
     events = EventBroker()
     read_queue = create_read_queue()
-    # TODO(#4): 판독 결과 DB 저장 리스너를 이것보다 먼저 subscribe 한다
-    read_queue.subscribe(read_event_listener(events))
-    read_queue.start()
+    start_read_queue(cfg, read_queue, events)
     mobile_server = uvicorn.Server(
         uvicorn.Config(
             create_mobile_app(cfg, read_queue, events),

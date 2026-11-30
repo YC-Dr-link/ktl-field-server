@@ -14,14 +14,18 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.services import merges as merge_service
+from app.services.events import EventBroker
 
 logger = logging.getLogger(__name__)
 
 
 class MergeRunner:
-    def __init__(self, session_factory: sessionmaker[Session], storage_dir: Path) -> None:
+    def __init__(
+        self, session_factory: sessionmaker[Session], storage_dir: Path, events: EventBroker | None = None
+    ) -> None:
         self._session_factory = session_factory
         self._storage_dir = storage_dir
+        self._events = events
         self._queue: queue.Queue[tuple[int, str] | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -39,7 +43,9 @@ class MergeRunner:
         while (job := self._queue.get()) is not None:
             merge_pk, loader = job
             try:
-                merge_service.run_merge(self._session_factory, self._storage_dir, merge_pk, loader=loader)
+                merge_service.run_merge(
+                    self._session_factory, self._storage_dir, merge_pk, loader=loader, events=self._events
+                )
             except Exception:  # noqa: BLE001 - 실행기 스레드가 죽지 않게
                 logger.exception("병합 실행기 오류 (mg_%s)", merge_pk)
 

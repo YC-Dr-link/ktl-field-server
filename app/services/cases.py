@@ -14,6 +14,7 @@ from app.models import Case as CaseRow
 from app.models import CaseReopen, local_now, to_iso
 from app.models.photos import Photo as PhotoRow
 from app.services import audit
+from app.services.events import CASE_UPDATED, EventBroker
 from app.services.text import text_problem
 
 CASE_ID_PREFIX = "case_"
@@ -214,7 +215,15 @@ def list_cases(
     return items, next_cursor
 
 
-def reopen_case(db: Session, case_id: str, reason: str, category_lookup: CategoryLookup, *, actor: str) -> Case:
+def reopen_case(
+    db: Session,
+    case_id: str,
+    reason: str,
+    category_lookup: CategoryLookup,
+    *,
+    actor: str,
+    events: EventBroker | None = None,
+) -> Case:
     """완료 건을 다시 연다 (관리 화면). 사유는 필수이고 `case_reopens`에 이력으로 남는다."""
     pk = parse_case_id(case_id)
     reason = reason.strip()
@@ -237,5 +246,6 @@ def reopen_case(db: Session, case_id: str, reason: str, category_lookup: Categor
     except BaseException:
         db.rollback()
         raise
-    # TODO(#6): SSE case.updated 알림은 #6 병합 후 여기서 보낸다.
+    if events is not None:
+        events.publish(CASE_UPDATED, {"case_id": case_id})
     return get_case(db, case_id, category_lookup)

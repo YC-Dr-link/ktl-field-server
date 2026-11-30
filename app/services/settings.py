@@ -19,8 +19,8 @@ from app.services import audit
 
 logger = logging.getLogger(__name__)
 
-# TODO(확인 필요): 이 값들을 실제로 쓰는 곳 — 판독 큐(#5)의 신뢰도 기준·제한 시간, 내보내기(#8)의 기본 인코딩,
-#   사진 자동 삭제(보관 기간)는 각 이슈 병합 후 `read_settings()`로 읽어 연결한다.
+# 쓰는 곳: 신뢰도 기준 · 제한 시간 = 판독 작업을 만들 때(app/services/reading.py), 기본 인코딩 = 내보내기.
+# 보관 기간 자동 삭제는 REQ-B1-14(C)라 아직 연결하지 않는다.
 _KEYS = tuple(Settings.model_fields)
 
 

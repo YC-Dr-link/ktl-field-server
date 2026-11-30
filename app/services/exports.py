@@ -38,7 +38,9 @@ from app.models.exports import Export as ExportRow
 from app.models.photos import Photo as PhotoRow
 from app.services import audit
 from app.services.cases import CategoryLookup, format_case_id, parse_case_id
+from app.services.events import EXPORT_DONE, EventBroker
 from app.services.merges import merge_raw_table
+from app.services.settings import read_settings
 from app.services.values import CONFIRMED
 from app.services.watermark import UNREADABLE, watermarked_jpeg
 
@@ -283,6 +285,7 @@ def create_export(
     category_lookup: CategoryLookup,
     *,
     actor: str,
+    events: EventBroker | None = None,
 ) -> Export:
     case = db.get(CaseRow, parse_case_id(case_id))
     if case is None:
@@ -300,7 +303,9 @@ def create_export(
         ).all()
         table = build_photo_table(export_spec, case.unit_count, photos)
     # TODO(확인 필요): utf-8 파일에 BOM을 붙일지 (엑셀에서 바로 열면 BOM이 없을 때 한글이 깨진다) — 지금은 BOM 없음
-    data = encode(table, body.format, body.encoding)
+    # 요청에 encoding이 없으면 관리 설정의 기본 인코딩
+    encoding = body.encoding if "encoding" in body.model_fields_set else read_settings(db).export_encoding
+    data = encode(table, body.format, encoding)
 
     now = local_now()
     base_name = f"{case.receipt_no}_{_UNSAFE_NAME.sub('_', case.category)}_{now:%Y%m%d-%H%M%S}"
@@ -313,7 +318,7 @@ def create_export(
         case_id=case.id,
         kind=body.kind,
         format=body.format,
-        encoding=body.encoding,
+        encoding=encoding,
         include_photos=body.include_photos,
         status="done",
         file_name=path.name,
@@ -336,8 +341,10 @@ def create_export(
         db.rollback()
         path.unlink(missing_ok=True)
         raise
-    # TODO(#6): SSE export.done 알림은 #6 병합 후 여기서 보낸다.
-    return to_export(row)
+    export = to_export(row)
+    if events is not None:
+        events.publish(EXPORT_DONE, {"id": export.id, "case_id": export.case_id, "status": export.status})
+    return export
 
 
 def get_export(db: Session, export_id: str) -> ExportRow:
