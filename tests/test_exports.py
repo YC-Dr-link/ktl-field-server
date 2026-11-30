@@ -16,7 +16,8 @@ from tests.test_photos import _new_case, _upload, env  # noqa: F401  (env는 fix
 
 ADMIN = "/api/admin/v1"
 COLUMNS = ["photo_first", "cert.approval_no", "prec_1.flow"]
-KO_COLUMNS = ["사진파일명(첫번째)", "형식승인번호", "정밀오차 1(L/min)"]  # 기본 머리글 (#41)
+RECEIPT = "26-000123-01"  # 개별접수번호 칼럼 — 세부를 안 넣으면 접수번호 그대로 (#44)
+KO_COLUMNS = ["개별접수번호", "사진파일명(첫번째)", "형식승인번호", "정밀오차 1(L/min)"]  # 기본 머리글 (#41)
 EXPORT_KEYS = {"id", "case_id", "kind", "format", "status", "file_name", "preview", "skipped_unconfirmed"}
 FILE_NAME = re.compile(r"^26-000123-01_시료채취(_\d+)?\.(csv|txt)$")
 
@@ -85,8 +86,8 @@ def test_csv_cp949_confirmed_values_only_one_row_per_unit(env, tmp_path: Path) -
     assert (body["kind"], body["format"], body["status"]) == ("photo_values", "csv", "done")
     assert FILE_NAME.match(body["file_name"])
     rows = [
-        [cert["stored_name"], "가짜-0001", "1.020"],  # 수정 후 확정(edited)한 값은 새 값
-        [unit2["stored_name"], "", ""],  # 필증 사진 없음 · 유량은 자동 판독(미확정) → 빈 칸
+        [RECEIPT, cert["stored_name"], "가짜-0001", "1.020"],  # 수정 후 확정(edited)한 값은 새 값
+        [RECEIPT, unit2["stored_name"], "", ""],  # 필증 사진 없음 · 유량은 자동 판독(미확정) → 빈 칸
     ]
     assert body["preview"] == {"columns": KO_COLUMNS, "rows": rows}
     assert body["skipped_unconfirmed"] == 2
@@ -105,8 +106,8 @@ def test_txt_utf8_is_tab_separated(env, tmp_path: Path) -> None:
     raw = _download(admin, body["id"])
     assert raw.startswith(b"\xef\xbb\xbf")  # utf-8은 BOM
     lines = raw.decode("utf-8-sig").split("\r\n")  # txt는 머리글 없이 값 행부터 (Claydox 붙여넣기)
-    assert lines[0].split("\t") == [cert["stored_name"], "가짜-0001", "1.020"]
-    assert lines[1].split("\t") == [unit2["stored_name"], "", ""]
+    assert lines[0].split("\t") == [RECEIPT, cert["stored_name"], "가짜-0001", "1.020"]
+    assert lines[1].split("\t") == [RECEIPT, unit2["stored_name"], "", ""]
 
 
 def test_needs_check_and_unread_values_are_skipped(env, tmp_path: Path) -> None:
@@ -115,8 +116,8 @@ def test_needs_check_and_unread_values_are_skipped(env, tmp_path: Path) -> None:
     _photo(mobile, tmp_path, case_id, 1, "cert", [dict(CERT_VALUES[0], status="needs_check")])
     _upload(mobile, case_id, unit_index=1, item_key="prec_1")  # 아직 queued
     body = _export(admin, case_id).json()
-    assert [r[1:] for r in body["preview"]["rows"]] == [["", ""], ["", ""]]
-    assert body["preview"]["rows"][1][0] == ""  # 사진 없는 기기는 photo_first도 빈 칸
+    assert [r[2:] for r in body["preview"]["rows"]] == [["", ""], ["", ""]]
+    assert body["preview"]["rows"][1][1] == ""  # 사진 없는 기기는 photo_first도 빈 칸
     assert body["skipped_unconfirmed"] == 4  # 2대 × 값 칼럼 2개
 
 
@@ -127,7 +128,7 @@ def test_retaken_photo_values_are_not_exported(env, tmp_path: Path) -> None:
     _confirm(mobile, old["id"], [{"key": "flow", "value": "1.002"}])
     new = _upload(mobile, case_id, unit_index=1, item_key="prec_1").json()  # 다시 찍기 → old는 deleted
     row = _export(admin, case_id).json()["preview"]["rows"][0]
-    assert row == [new["stored_name"], "", ""]
+    assert row == [RECEIPT, new["stored_name"], "", ""]
 
 
 def test_cp949_unencodable_value_400_and_nothing_written(env, tmp_path: Path) -> None:
