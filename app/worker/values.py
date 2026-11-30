@@ -4,11 +4,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-# 02 §1.2: 확인 필요 = 신뢰도 < 0.8 또는 형식 오류 (모듈은 형식 오류면 신뢰도를 0.5 이하로 낸다 — 02 §3.1)
+# 02 §1.2: 확인 필요 = 신뢰도 < 0.8(기본, 관리 설정 confidence_threshold로 바뀜) 또는 형식 오류 (모듈은 형식 오류면 신뢰도를 0.5 이하로 낸다 — 02 §3.1)
 NEEDS_CHECK_BELOW = 0.8
 
 
-def to_api_values(raw_values: Iterable[dict[str, Any]], expected_keys: Iterable[str] = ()) -> list[dict[str, Any]]:
+def to_api_values(
+    raw_values: Iterable[dict[str, Any]], expected_keys: Iterable[str] = (), threshold: float = NEEDS_CHECK_BELOW
+) -> list[dict[str, Any]]:
     """모듈이 돌려준 값에 status를 붙이고, 모듈이 못 읽은 칸(expected_keys 중 빠진 것)은 needs_check 빈 값으로 채운다."""
     values: list[dict[str, Any]] = []
     for raw in raw_values:
@@ -21,7 +23,7 @@ def to_api_values(raw_values: Iterable[dict[str, Any]], expected_keys: Iterable[
                 "unit": raw.get("unit"),
                 "confidence": confidence,
                 "bbox": raw.get("bbox"),
-                "status": "needs_check" if confidence < NEEDS_CHECK_BELOW else "auto",
+                "status": "needs_check" if confidence < threshold else "auto",
             }
         )
     seen = {v["key"] for v in values}

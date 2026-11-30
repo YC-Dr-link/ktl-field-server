@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.auth import ClientOut, TesterList, TesterOut
-from app.api.deps import get_actor, get_category_lookup
+from app.api.deps import get_actor, get_category_lookup, get_event_broker
 from app.api.errors import not_found
 from app.api.schemas import AuditEntry, AuditLog, Case, ReopenRequest, ReviewQueue, Settings
 from app.models import get_db, to_iso
@@ -17,6 +17,7 @@ from app.services import auth as auth_service
 from app.services import cases as case_service
 from app.services import settings as settings_service
 from app.services.cases import CategoryLookup, parse_case_id
+from app.services.events import EventBroker
 from app.services.review import review_queue
 
 router = APIRouter(tags=["admin"])
@@ -135,8 +136,9 @@ def reopen_case(
     db: Session = Depends(get_db),
     lookup: CategoryLookup = Depends(get_category_lookup),
     actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
 ) -> Case:
-    return case_service.reopen_case(db, case_id, body.reason, lookup, actor=actor)
+    return case_service.reopen_case(db, case_id, body.reason, lookup, actor=actor, events=events)
 
 
 @router.get("/settings", response_model=Settings, summary="설정 조회")

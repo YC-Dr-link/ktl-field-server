@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from app.worker.child import READY, run
-from app.worker.values import to_api_values
+from app.worker.values import NEEDS_CHECK_BELOW, to_api_values
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ READ_TIMEOUT_SECONDS = 10.0
 STARTUP_TIMEOUT_SECONDS = 60.0
 # TODO(확인 필요): 노트북 사양(코어 수·메모리)에 맞춰 정한다. KTL_READ_WORKERS로 바꿀 수 있다.
 DEFAULT_WORKERS = 2
-TIMEOUT_MESSAGE = "판독 시간 10초를 넘어 중단했습니다"
+TIMEOUT_MESSAGE = "판독 시간 {seconds:g}초를 넘어 중단했습니다"
 CRASH_MESSAGE = "판독 모듈 프로세스가 비정상 종료했습니다"
 
 
@@ -39,6 +39,7 @@ class ReadJob:
     """사진 1장 판독 작업. reader가 None이면(`reader: none`) 판독 없이 바로 done.
 
     case_id · unit_index는 판독에 쓰지 않고 SSE `photo.status` 알림(02 §2.4)에만 실어 보낸다.
+    timeout · confidence_threshold는 관리 설정을 작업을 만들 때 읽어 싣는다 (None이면 큐 기본 제한 시간).
     """
 
     photo_id: str
@@ -48,6 +49,8 @@ class ReadJob:
     expected_keys: tuple[str, ...] = ()
     case_id: str | None = None
     unit_index: int | None = None
+    timeout: float | None = None
+    confidence_threshold: float = NEEDS_CHECK_BELOW
 
 
 @dataclass
@@ -169,7 +172,7 @@ class ReadQueue:
     def submit(self, job: ReadJob) -> None:
         """작업을 넣는다 (사진은 이미 queued 상태). 판독할 Reader가 없으면 바로 done."""
         if job.reader is None:
-            self._emit(job, ReadOutcome(job.photo_id, "done", values=to_api_values([], job.expected_keys)))
+            self._emit(job, ReadOutcome(job.photo_id, "done", values=_values(job, [])))
             return
         self._jobs.put(job)
 
@@ -195,13 +198,15 @@ class ReadQueue:
             conn = proc.ensure_started()
         except RuntimeError as exc:
             return ReadOutcome(job.photo_id, "failed", error=str(exc))
-        start = time.monotonic()
+        timeout = job.timeout or self.timeout
+        start = time.monotonic()  # 제한 시간은 판독 시작부터 (대기열에서 기다린 시간은 넣지 않는다)
         try:
             conn.send({"reader": job.reader, "image_path": job.image_path, "item_key": job.item_key})
-            if not conn.poll(self.timeout):
-                logger.warning("판독 %.0f초 초과로 작업 프로세스 종료: %s (pid %s)", self.timeout, job.photo_id, proc.pid)
+            if not conn.poll(timeout):
+                logger.warning("판독 %.0f초 초과로 작업 프로세스 종료: %s (pid %s)", timeout, job.photo_id, proc.pid)
                 proc.kill()
-                return ReadOutcome(job.photo_id, "failed", error=TIMEOUT_MESSAGE, read_ms=_ms(start))
+                error = TIMEOUT_MESSAGE.format(seconds=timeout)
+                return ReadOutcome(job.photo_id, "failed", error=error, read_ms=_ms(start))
             reply = conn.recv()
         except (EOFError, OSError):
             proc.kill()
@@ -211,7 +216,7 @@ class ReadQueue:
         return ReadOutcome(
             job.photo_id,
             "done",
-            values=to_api_values(reply["values"], job.expected_keys),
+            values=_values(job, reply["values"]),
             warnings=reply["warnings"],
             read_ms=reply["read_ms"],
         )
@@ -222,6 +227,10 @@ class ReadQueue:
                 listener(job, outcome)
             except Exception:  # noqa: BLE001 - 알림 받는 쪽 오류가 큐를 멈추지 않게
                 logger.exception("판독 상태 알림 처리 중 오류: %s", job.photo_id)
+
+
+def _values(job: ReadJob, raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return to_api_values(raw, job.expected_keys, job.confidence_threshold)
 
 
 def _ms(start: float) -> int:

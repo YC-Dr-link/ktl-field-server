@@ -5,11 +5,12 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_actor, get_category_lookup, get_settings
+from app.api.deps import get_actor, get_category_lookup, get_event_broker, get_settings
 from app.api.schemas import Export, ExportCreate
 from app.models import ServerSettings, get_db
 from app.services import exports as export_service
 from app.services.cases import CategoryLookup
+from app.services.events import EventBroker
 
 router = APIRouter(tags=["admin"])
 
@@ -28,8 +29,9 @@ def create_export(
     settings: ServerSettings = Depends(get_settings),
     lookup: CategoryLookup = Depends(get_category_lookup),
     actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
 ) -> Export:
-    return export_service.create_export(db, settings.storage_dir, case_id, body, lookup, actor=actor)
+    return export_service.create_export(db, settings.storage_dir, case_id, body, lookup, actor=actor, events=events)
 
 
 @router.get("/exports/{export_id}", response_model=Export, summary="내보내기 상태 + 미리보기(앞 20행)")

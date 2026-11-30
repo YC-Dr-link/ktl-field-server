@@ -20,6 +20,7 @@ from app.models.photos import Photo as PhotoRow
 from app.models.photos import ValueEdit
 from app.services import audit
 from app.services.cases import PHOTO_ID_PREFIX
+from app.services.events import PHOTO_VALUES, EventBroker
 from app.services.photos import to_photo
 from app.services.text import text_problem
 
@@ -58,7 +59,9 @@ def _was_edited(db: Session, photo_pk: int, key: str) -> bool:
     )
 
 
-def patch_values(db: Session, photo_id: str, body: ValuesPatch, *, actor: str) -> Photo:
+def patch_values(
+    db: Session, photo_id: str, body: ValuesPatch, *, actor: str, events: EventBroker | None = None
+) -> Photo:
     photo_pk = parse_photo_id(photo_id)
     if len(body.values) > MAX_VALUES:
         raise validation_error({"values": f"한 번에 {MAX_VALUES}개까지 보낼 수 있습니다."})
@@ -163,5 +166,7 @@ def patch_values(db: Session, photo_id: str, body: ValuesPatch, *, actor: str) -
     except BaseException:
         db.rollback()
         raise
-    # TODO(#6): SSE photo.values 알림은 #6 병합 후 여기서 보낸다.
-    return to_photo(photo)
+    result = to_photo(photo)
+    if events is not None:
+        events.publish(PHOTO_VALUES, {"photo_id": result.id, "case_id": result.case_id})
+    return result

@@ -197,7 +197,7 @@ def test_timeout_only_that_photo_and_server_keeps_working(
             assert client.get("/api/v1/health").status_code == 200  # 판독이 멈춰 있어도 API 응답
 
             outcome = recorder.wait("ph_slow", timeout=30)
-            assert outcome.status == "failed" and outcome.error == TIMEOUT_MESSAGE
+            assert outcome.status == "failed" and outcome.error == TIMEOUT_MESSAGE.format(seconds=q.timeout)
             assert outcome.read_ms is not None  # 12초 대기를 다 기다리지 않고 10초에 강제 종료
             assert READ_TIMEOUT_SECONDS * 1000 <= outcome.read_ms < 11_500
 

@@ -300,3 +300,17 @@ def test_openapi_documents_merge_api(env) -> None:
     assert set(schemas["Merge"]["properties"]) == {"id", "case_id", "selector", "status", "table", "meta", "warnings", "error"}
     assert set(schemas["MergeCreate"]["required"]) == {"selector", "file_ids"}
     assert schemas["MergeCreate"]["properties"]["selector"]["enum"] == ["gas_select", "radon_merge"]
+
+
+def test_merge_result_publishes_sse(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#36: 병합이 끝나면 관리 화면에 merge.status { id, case_id, status }."""
+    admin, _ = env
+    sent: list[tuple[str, dict]] = []
+    monkeypatch.setattr(admin.app.state.event_broker, "publish", lambda name, data: sent.append((name, data)))
+    case_id = _new_case(admin)
+    merge_id = _merge(admin, case_id, [_file(admin, case_id)], options={"ranges": {}}).json()["id"]
+    done = _wait(admin, merge_id)
+    deadline = time.monotonic() + 5
+    while not any(n == "merge.status" for n, _ in sent) and time.monotonic() < deadline:  # 결과 저장 직후 보낸다
+        time.sleep(0.05)
+    assert [e for e in sent if e[0] == "merge.status"] == [("merge.status", {"id": merge_id, "case_id": case_id, "status": done["status"]})]
