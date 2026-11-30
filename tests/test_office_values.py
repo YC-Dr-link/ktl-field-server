@@ -134,3 +134,21 @@ def test_complete_blocks_unconfirmed_and_pending(env, tmp_path: Path) -> None:
     assert slots[(1, "prec_1")] == "done"
     assert slots[(2, "cert")] == "empty"
     assert mobile.get(f"/api/v1/cases/{case_id}").json()["status"] == "open"
+
+
+def test_admin_actor_header_only_for_active_tester(env, tmp_path: Path) -> None:
+    mobile, admin, _ = env  # env가 만든 시험자 ts_1 (활성)
+    case_id = _new_case(mobile)
+    cert = _photo(mobile, tmp_path, case_id, 1, "cert", CERT_VALUES)
+    fix = [{"key": "approval_no", "value": "가짜-0002", "reason": "가짜 정정"}]
+    res = admin.patch(f"{ADMIN}/photos/{cert['id']}/values", json={"values": fix, "confirm": True},
+                      headers={"X-KTL-Actor": "ts_1"})
+    assert res.json()["values"][0]["confirmed_by"] == "ts_1"
+    for header in ("ts_99", "admin", "ts_1; drop"):  # 없는 시험자 · 형식 틀림 → admin
+        new_case = admin.post(f"{ADMIN}/cases", json={"receipt_no": "26-000123-01", "category": "sampling",
+                                                      "unit_count": 1}, headers={"X-KTL-Actor": header})
+        assert new_case.json()["created_by"] == "admin"
+    admin.patch(f"{ADMIN}/testers/ts_1", json={"active": False})
+    off = admin.post(f"{ADMIN}/cases", json={"receipt_no": "26-000123-01", "category": "sampling", "unit_count": 1},
+                     headers={"X-KTL-Actor": "ts_1"})
+    assert off.json()["created_by"] == "admin"  # 비활성 시험자
