@@ -20,7 +20,7 @@ app/
   api/             라우터 (auth, cases, photos, events, admin)
   models/          SQLAlchemy 2 · Alembic
   services/        보관소(원본 읽기 전용 + SHA-256), 확정·이력, 내보내기, 해시 체인 로그
-  worker/          판독 작업 큐 (multiprocessing, 1장 10초 제한)
+  worker/          판독 작업 큐 (multiprocessing, 1장 제한 시간 = 관리 설정 read_timeout_s, 기본 10초)
   modules.py       categories.yaml 기준 Reader/Selector 로더
 static/            ktl-field-web 빌드 결과 (mobile/, admin/)
 storage/           originals/ derived/ submit/ exports/  (git 제외)
