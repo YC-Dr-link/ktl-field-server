@@ -63,6 +63,10 @@ class UnitItem(BaseModel):
     required: bool
     photo_id: str | None
     status: ItemStatus
+    manual_values: list[Value] = Field(
+        default_factory=list, description="사진 없이 사무실에서 직접 넣은 값 (값 출처 = 직접 입력(사진 없음)). 내보내기는 이 값을 쓴다"
+    )
+    compare_needed: bool = Field(default=False, description="직접 넣은 뒤 사진이 도착함 — 사진 값과 대조 필요")
 
 
 class Unit(BaseModel):
@@ -131,6 +135,18 @@ class ValueChange(BaseModel):
 class ValuesPatch(BaseModel):
     values: list[ValueChange]
     confirm: bool = False
+
+
+class SlotValueIn(BaseModel):
+    key: str = Field(examples=["nominal"])
+    value: str
+
+
+class SlotValuesPut(BaseModel):
+    """사진 없는 칸에 값 넣기 (관리 API, #39). 넣는 즉시 확정된다."""
+
+    values: list[SlotValueIn] = Field(min_length=1)
+    reason: str = Field(default="사진 없음", description="필수 (빈 문자열 거부). 화면 기본값 \"사진 없음\"")
 
 
 ExportKind = Literal["photo_values", "merge_raw"]
