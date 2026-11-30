@@ -5,10 +5,10 @@ from collections.abc import Callable, Mapping
 import re
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.orm import Session
 
-from app.api.errors import not_found, validation_error
+from app.api.errors import ApiError, not_found, validation_error
 from app.api.schemas import Case, CaseCreate, CaseSummary, ItemStatus, Progress, Unit, UnitItem
 from app.models import Case as CaseRow
 from app.models import CaseReopen, local_now, to_iso
@@ -180,6 +180,39 @@ def get_case(db: Session, case_id: str, category_lookup: CategoryLookup) -> Case
         raise not_found("접수 건을 찾을 수 없습니다.")
     units = build_units(category_lookup(row.category), row.unit_count, _photo_slots(db, [row.id])[row.id])
     return to_case(row, units)
+
+
+def set_unit_count(db: Session, case_id: str, unit_count: int, category_lookup: CategoryLookup, *, actor: str) -> Case:
+    """기기 대수를 바꾼다 (#43, ktl-hub#22 C2). 열린 건만, 사진이 있는 기기는 뺄 수 없다.
+
+    조건(열린 건 · 빼는 기기에 사진 없음)을 건 UPDATE 한 번이라 그 사이 올라온 사진을 놓치지 않는다.
+    """
+    pk = parse_case_id(case_id)
+    has_photo_beyond = exists().where(
+        PhotoRow.case_id == CaseRow.id, PhotoRow.unit_index > unit_count, PhotoRow.status != "deleted"
+    )
+    try:
+        before = db.scalar(select(CaseRow.unit_count).where(CaseRow.id == pk))
+        changed = db.execute(
+            update(CaseRow)
+            .where(CaseRow.id == pk, CaseRow.status == "open", ~has_photo_beyond)
+            .values(unit_count=unit_count, updated_at=local_now())
+        )
+        if changed.rowcount != 1:
+            row = db.get(CaseRow, pk)
+            if row is None:
+                raise not_found("접수 건을 찾을 수 없습니다.")
+            if row.status != "open":
+                raise ApiError(409, "CASE_COMPLETED", "완료된 건은 바꿀 수 없습니다. 관리 화면에서 다시 여세요.")
+            raise validation_error({"unit_count": "사진이 있는 기기는 뺄 수 없습니다. 사진을 먼저 다시 찍기로 지우세요."})
+        audit.record(
+            db, "case.unit_count", case_id, actor=actor, case_pk=pk, detail={"from": before, "to": unit_count}
+        )
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return get_case(db, case_id, category_lookup)
 
 
 def list_cases(

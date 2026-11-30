@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_actor, get_category_lookup, get_event_broker, is_phone_app
-from app.api.schemas import Case, CaseCreate, CaseList
+from app.api.schemas import Case, CaseCreate, CaseList, CaseUpdate
 from app.models import get_db
 from app.services import cases as case_service
 from app.services.cases import CategoryLookup
@@ -50,3 +50,22 @@ def get_case(
     lookup: CategoryLookup = Depends(get_category_lookup),
 ) -> Case:
     return case_service.get_case(db, case_id, lookup)
+
+
+@router.patch(
+    "/cases/{case_id}",
+    response_model=Case,
+    summary="건 고치기 — 기기 대수 (ktl-hub#22 C2)",
+    responses={409: {"description": "완료된 건"}},
+)
+def update_case(
+    case_id: str,
+    body: CaseUpdate,
+    db: Session = Depends(get_db),
+    lookup: CategoryLookup = Depends(get_category_lookup),
+    actor: str = Depends(get_actor),
+    events: EventBroker = Depends(get_event_broker),
+) -> Case:
+    case = case_service.set_unit_count(db, case_id, body.unit_count, lookup, actor=actor)
+    events.publish(CASE_UPDATED, {"case_id": case.id})
+    return case

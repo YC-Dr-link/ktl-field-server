@@ -41,6 +41,12 @@ class CaseCreate(BaseModel):
     options: dict[str, str] = Field(default_factory=dict, examples=[{"flowmeter_type": "defender"}])
 
 
+class CaseUpdate(BaseModel):
+    """건 고치기 (#43, ktl-hub#22 C2). 지금은 기기 대수만."""
+
+    unit_count: int = Field(ge=1, le=50, examples=[2])
+
+
 class Progress(BaseModel):
     total: int
     confirmed: int
@@ -211,6 +217,10 @@ class DataFile(BaseModel):
         description="B-4 detect() 결과 (kind · serial · interval_s · unit · rows …). 모르는 형식이면 null",
         examples=[{"kind": "gas_gl240", "interval_s": 60, "unit": "PPB", "rows": 1440}],
     )
+
+
+class DataFileList(BaseModel):
+    items: list[DataFile]
 
 
 class Table(BaseModel):
