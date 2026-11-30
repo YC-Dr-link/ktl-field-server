@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import io
 import logging
 from pathlib import Path
@@ -39,7 +39,7 @@ from app.models import local_now
 from app.models.exports import Export as ExportRow
 from app.models.photos import Photo as PhotoRow
 from app.services import audit, claydox
-from app.services.cases import CategoryLookup, format_case_id, parse_case_id
+from app.services.cases import CategoryLookup, format_case_id, full_receipt_no, parse_case_id
 from app.services.events import EXPORT_DONE, EventBroker
 from app.services.merges import merge_raw_table
 from app.services.settings import read_settings
@@ -52,6 +52,7 @@ EXPORT_ID_PREFIX = "ex_"
 MERGE_RAW = "merge_raw"
 PHOTO_FIRST = claydox.PHOTO_FIRST
 PREVIEW_ROWS = 20
+RECEIPT_COLUMN, RECEIPT_LABEL = "receipt_no_full", "개별접수번호"
 _DELIMITERS = {"csv": ",", "txt": "\t"}  # 02 §2.5: txt는 탭 구분
 _EXPORT_ID_RE = re.compile(rf"^{EXPORT_ID_PREFIX}([1-9]\d{{0,17}})$")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\s]')  # Windows 파일 이름에 못 쓰는 글자 · 공백
@@ -160,6 +161,16 @@ def build_photo_table(
     keys = list(export_spec) + [f"{export_spec[i]}:raw" for i in raw_at]
     labels = [claydox.header(r) for r in rules] + [f"{claydox.header(rules[i])}(원래값)" for i in raw_at]
     return Table(columns=keys, rows=rows, skipped_unconfirmed=skipped, labels=labels)
+
+
+def with_receipt_column(table: Table, receipt_no: str, units_info: Mapping[str, Mapping[str, str]] | None) -> Table:
+    """사진 업무 행 맨 앞에 개별접수번호(접수번호-세부) 칼럼 (#44). 행 순서 = 기기 1번부터.
+
+    TODO(확인 필요): Claydox에 txt를 붙여 넣을 때 개별접수번호 칸이 맨 앞이어도 되는지 — 화면 칸 순서 확인 전
+    """
+    rows = [[full_receipt_no(receipt_no, units_info, n)] + row for n, row in enumerate(table.rows, start=1)]
+    labels = [RECEIPT_LABEL] + (table.labels or table.columns)
+    return replace(table, columns=[RECEIPT_COLUMN] + table.columns, rows=rows, labels=labels)
 
 
 def _bad_merge_table(reason: str) -> ApiError:
@@ -332,8 +343,13 @@ def create_export(
         photos = db.scalars(
             select(PhotoRow).where(PhotoRow.case_id == case.id, PhotoRow.status != "deleted").order_by(PhotoRow.id)
         ).all()
-        table = build_photo_table(
-            [key for key, _ in rules], case.unit_count, photos, [rule for _, rule in rules], case.options or {}, body.values
+        table = with_receipt_column(
+            build_photo_table(
+                [key for key, _ in rules], case.unit_count, photos, [rule for _, rule in rules],
+                case.options or {}, body.values,
+            ),
+            case.receipt_no,
+            case.units_info,
         )
     # 요청에 encoding이 없으면 관리 설정의 기본 인코딩
     encoding = body.encoding if "encoding" in body.model_fields_set else read_settings(db).export_encoding
@@ -342,8 +358,9 @@ def create_export(
     data = encode(table, body.format, encoding, header)
 
     now = local_now()
-    # TODO(확인 필요): 세부 접수번호(예 26-000123-01-1)를 파일 이름에 넣을지 — 기기별 세부 번호는 #44 답 대기
-    base_name = _UNSAFE_NAME.sub("_", f"{case.receipt_no}_{category.get('label') or case.category}")
+    # 기기 1대 건이면 파일 이름도 개별접수번호. 여러 대면 행마다 다르므로 접수번호만
+    receipt = full_receipt_no(case.receipt_no, case.units_info, 1) if case.unit_count == 1 else case.receipt_no
+    base_name = _UNSAFE_NAME.sub("_", f"{receipt}_{category.get('label') or case.category}")
     ext, write = f".{body.format}", lambda out, _stem: out.write(data)
     if body.include_photos:
         ext, write = ".zip", lambda out, stem: _write_zip(

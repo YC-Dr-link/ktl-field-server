@@ -8,8 +8,8 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.api.errors import not_found, validation_error
-from app.api.schemas import Case, CaseCreate, CaseSummary, ItemStatus, Progress, Unit, UnitItem
+from app.api.errors import ApiError, not_found, validation_error
+from app.api.schemas import Case, CaseCreate, CaseSummary, ItemStatus, Progress, Unit, UnitInfo, UnitInfoUpdate, UnitItem
 from app.models import Case as CaseRow
 from app.models import CaseReopen, local_now, to_iso
 from app.models.photos import Photo as PhotoRow
@@ -24,6 +24,8 @@ _CASE_ID_RE = re.compile(r"^case_([1-9]\d{0,17})$")
 # (unit_index, item_key) → (photo_id, 칸 상태)
 SlotMap = Mapping[tuple[int, str], tuple[str, ItemStatus]]
 CategoryLookup = Callable[[str], Mapping[str, Any] | None]
+UnitsInfo = Mapping[str, Mapping[str, str]]  # 기기 번호(문자열) → {sub_no, place}
+RECEIPT_LEN = len("26-000123-01")
 
 
 def format_case_id(pk: int) -> str:
@@ -61,7 +63,15 @@ def item_status(photo_status: str | None, value_statuses: list[str]) -> ItemStat
     return "done"
 
 
-def build_units(category: Mapping[str, Any] | None, unit_count: int, slots: SlotMap) -> list[Unit]:
+def full_receipt_no(receipt_no: str, info: UnitsInfo | None, index: int) -> str:
+    """개별접수번호 = 접수번호-세부 (#44). 세부가 없으면 접수번호 그대로."""
+    sub_no = (info or {}).get(str(index), {}).get("sub_no")
+    return f"{receipt_no}-{sub_no}" if sub_no else receipt_no
+
+
+def build_units(
+    category: Mapping[str, Any] | None, unit_count: int, slots: SlotMap, info: UnitsInfo | None = None
+) -> list[Unit]:
     """기기(units) × 촬영 항목(items) 표를 만든다. 기기 번호는 1부터."""
     items = (category or {}).get("items") or []
     units: list[Unit] = []
@@ -78,7 +88,8 @@ def build_units(category: Mapping[str, Any] | None, unit_count: int, slots: Slot
                     status=status,
                 )
             )
-        units.append(Unit(index=index, items=unit_items))
+        extra = (info or {}).get(str(index), {})
+        units.append(Unit(index=index, sub_no=extra.get("sub_no"), place=extra.get("place"), items=unit_items))
     return units
 
 
@@ -122,8 +133,28 @@ def _validate_create(body: CaseCreate, category: Mapping[str, Any] | None, phone
         elif allowed[key] and value not in allowed[key]:
             fields[f"options.{key}"] = f"다음 중 하나여야 합니다: {', '.join(allowed[key])}"
     # TODO(확인 필요): 분류 options(예: flowmeter_type)를 생성 시 필수로 받을지 — 지금은 선택
+    if len(body.units) > body.unit_count:
+        fields["units"] = f"기기 {body.unit_count}대보다 많습니다."
+    for n, unit in enumerate(body.units, start=1):
+        if unit.place and (problem := text_problem(unit.place)):
+            fields[f"units.{n}.place"] = problem
     if fields:
         raise validation_error(fields)
+
+
+def _clean_info(unit: UnitInfo) -> dict[str, str]:
+    out = {"sub_no": unit.sub_no, "place": (unit.place or "").strip() or None}
+    return {k: v for k, v in out.items() if v}
+
+
+def _initial_units_info(body: CaseCreate) -> tuple[str, dict[str, dict[str, str]]]:
+    """접수번호에 붙은 세부를 떼어 1번 기기 세부로 (1번 기기에 세부를 따로 주면 그것이 먼저)."""
+    receipt_no, _, pasted_sub = body.receipt_no[:RECEIPT_LEN], "", body.receipt_no[RECEIPT_LEN + 1 :]
+    info = {str(n): _clean_info(u) for n, u in enumerate(body.units, start=1)}
+    if pasted_sub:
+        # TODO(확인 필요): 여러 대 건에 세부를 붙여 넣으면 1번 기기 세부로만 쓴다 — 나머지 기기 세부 규칙(+1 등)은 ktl-flow-pi#19 · 연구원 답 대기
+        info.setdefault("1", {}).setdefault("sub_no", pasted_sub)
+    return receipt_no, {k: v for k, v in info.items() if v}
 
 
 def to_summary(row: CaseRow, units: list[Unit]) -> CaseSummary:
@@ -155,10 +186,12 @@ def create_case(
     _validate_create(body, category, phone_only)
     # TODO(확인 필요): 같은 접수번호로 건을 여러 번 만들 수 있는지 (중복 금지 여부) — 지금은 허용
     now = local_now()  # 새 건은 created_at == updated_at (따로 부르면 초 경계에서 달라질 수 있음)
+    receipt_no, units_info = _initial_units_info(body)
     row = CaseRow(
         created_at=now,
         updated_at=now,
-        receipt_no=body.receipt_no,
+        receipt_no=receipt_no,
+        units_info=units_info or None,
         category=body.category,
         unit_count=body.unit_count,
         options=dict(body.options),
@@ -169,18 +202,76 @@ def create_case(
     db.flush()
     audit.record(
         db, "case.create", format_case_id(row.id), actor=actor, case_pk=row.id,
-        detail={"receipt_no": row.receipt_no, "category": row.category, "unit_count": row.unit_count},
+        detail={"receipt_no": row.receipt_no, "category": row.category, "unit_count": row.unit_count,
+                "units_info": units_info},
     )
     db.commit()
-    return to_case(row, build_units(category, row.unit_count, {}))
+    return to_case(row, build_units(category, row.unit_count, {}, row.units_info))
 
 
 def get_case(db: Session, case_id: str, category_lookup: CategoryLookup) -> Case:
     row = db.get(CaseRow, parse_case_id(case_id))
     if row is None:
         raise not_found("접수 건을 찾을 수 없습니다.")
-    units = build_units(category_lookup(row.category), row.unit_count, _photo_slots(db, [row.id])[row.id])
+    units = build_units(
+        category_lookup(row.category), row.unit_count, _photo_slots(db, [row.id])[row.id], row.units_info
+    )
     return to_case(row, units)
+
+
+def update_unit_info(
+    db: Session, case_id: str, index: int, body: UnitInfoUpdate, category_lookup: CategoryLookup, *, actor: str
+) -> Case:
+    """기기 하나의 세부 접수번호 · 설치장소를 넣거나 고친다 (#44). 보낸 칸만, 있던 값을 바꾸면 사유 필수."""
+    pk = parse_case_id(case_id)
+    sent = body.model_fields_set & {"sub_no", "place"}
+    reason = (body.reason or "").strip()
+    fields: dict[str, str] = {}
+    if not sent:
+        fields["sub_no"] = "sub_no 또는 place 중 하나는 보내야 합니다."
+    if "place" in sent and body.place and (problem := text_problem(body.place)):
+        fields["place"] = problem
+    if reason and (problem := text_problem(reason)):
+        fields["reason"] = problem
+    if fields:
+        raise validation_error(fields)
+    try:
+        # 열린 건 조건을 건 UPDATE가 먼저 쓰기 잠금을 잡아, 아래 읽기 · 쓰기 사이에 다른 수정이 끼지 않는다
+        locked = db.execute(
+            update(CaseRow).where(CaseRow.id == pk, CaseRow.status == "open").values(updated_at=local_now())
+        )
+        row = db.get(CaseRow, pk)
+        if row is None:
+            raise not_found("접수 건을 찾을 수 없습니다.")
+        if locked.rowcount != 1:
+            raise ApiError(409, "CASE_COMPLETED", "완료된 건은 바꿀 수 없습니다. 관리 화면에서 다시 여세요.")
+        db.refresh(row)
+        if not 1 <= index <= row.unit_count:
+            raise not_found(f"기기 {index}번이 없습니다 (1~{row.unit_count}).")
+        info = {k: dict(v) for k, v in (row.units_info or {}).items()}
+        before = info.get(str(index), {})
+        after = dict(before)
+        for key in sent:
+            value = getattr(body, key)
+            value = value.strip() if isinstance(value, str) else value
+            if value:
+                after[key] = value
+            else:
+                after.pop(key, None)
+        if any(before.get(k) and before.get(k) != after.get(k) for k in sent) and not reason:
+            raise validation_error({"reason": "이미 넣은 세부 · 장소를 바꾸려면 사유를 적어야 합니다."})
+        if after != before:
+            info[str(index)] = after
+            row.units_info = {k: v for k, v in info.items() if v} or None
+            audit.record(
+                db, "case.unit_info", case_id, actor=actor, case_pk=pk,
+                detail={"unit": index, "from": before, "to": after, "reason": reason or None},
+            )
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return get_case(db, case_id, category_lookup)
 
 
 def list_cases(
@@ -208,7 +299,7 @@ def list_cases(
     rows = rows[:limit]
     slots = _photo_slots(db, [row.id for row in rows])
     items = [
-        to_summary(row, build_units(category_lookup(row.category), row.unit_count, slots[row.id]))
+        to_summary(row, build_units(category_lookup(row.category), row.unit_count, slots[row.id], row.units_info))
         for row in rows
     ]
     next_cursor = format_case_id(rows[-1].id) if has_more and rows else None
