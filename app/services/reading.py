@@ -17,6 +17,7 @@ from app.models import Case as CaseRow
 from app.models import local_now
 from app.models.photos import Photo as PhotoRow
 from app.modules import NO_READER, expected_fields
+from app.rules import rules_for
 from app.services import audit
 from app.services.cases import CategoryLookup, format_case_id, format_photo_id
 from app.services.settings import read_settings
@@ -48,6 +49,7 @@ def photo_job(db: Session, row: PhotoRow, storage_dir: Path, category_lookup: Ca
         unit_index=row.unit_index,
         timeout=float(cfg.read_timeout_s),
         confidence_threshold=cfg.confidence_threshold,
+        rules=rules_for(category, row.item_key, case.options or {} if case is not None else {}),
     )
 
 
